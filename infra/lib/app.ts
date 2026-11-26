@@ -1,0 +1,38 @@
+import { App, Aspects, Tags } from 'aws-cdk-lib';
+import { AwsSolutionsChecks } from 'cdk-nag';
+import { config, regionLabel } from './config.js';
+import { BootstrapStack } from './stacks/bootstrap-stack.js';
+import { RegionalStack } from './stacks/regional-stack.js';
+
+export interface BuildOptions {
+  version?: string;
+  /** Run cdk-nag checks (on by default; tests can turn it off to inspect raw templates). */
+  nag?: boolean;
+}
+
+/** Builds the whole Seatlock app. Shared by bin/seatlock.ts and the tests. */
+export function buildApp(app: App, opts: BuildOptions = {}) {
+  const version = opts.version ?? 'dev';
+
+  Tags.of(app).add('project', config.project);
+
+  const bootstrap = new BootstrapStack(app, 'Seatlock-Bootstrap', {
+    env: { account: config.account, region: config.primaryRegion },
+    description: 'Seatlock: GitHub OIDC deploy role (deployed manually once)',
+  });
+
+  const regional = config.sellingRegions.map(
+    (region) =>
+      new RegionalStack(app, `Seatlock-Regional-${regionLabel(region)}`, {
+        env: { account: config.account, region },
+        description: `Seatlock regional stack (${region})`,
+        version,
+      }),
+  );
+
+  if (opts.nag ?? true) {
+    Aspects.of(app).add(new AwsSolutionsChecks({ verbose: true }));
+  }
+
+  return { bootstrap, regional };
+}

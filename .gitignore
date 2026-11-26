@@ -1,0 +1,13 @@
+node_modules/
+dist/
+coverage/
+cdk.out/
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+*.log
+.DS_Store
+# load-test histories and chaos outputs live in S3, never in git
+loadtest/results/
+chaos/results/
