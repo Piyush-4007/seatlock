@@ -18,6 +18,8 @@ export interface SeatlockFnProps {
   timeout?: Duration;
   memorySize?: number;
   environment?: Record<string, string>;
+  /** Construct id for the log group; keep stable for already-deployed functions. */
+  logGroupId?: string;
 }
 
 /**
@@ -29,7 +31,7 @@ export function seatlockFunction(
   id: string,
   props: SeatlockFnProps,
 ): NodejsFunction {
-  const logGroup = new logs.LogGroup(scope, `${id}Logs`, {
+  const logGroup = new logs.LogGroup(scope, props.logGroupId ?? `${id}Logs`, {
     logGroupName: props.logGroupName,
     retention: logs.RetentionDays.TWO_WEEKS,
   });

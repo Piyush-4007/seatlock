@@ -61,6 +61,9 @@ export class BookingService extends Construct {
       GATEWAY_SECRET_ID: config.secrets.gateway,
       TICKET_SECRET_ID: config.secrets.tickets,
     };
+    // Log-group construct ids of the Sprint 1 functions are kept so CloudFormation
+    // updates them in place instead of re-creating (their names are fixed).
+    const legacyLogIds: Record<string, string> = { api: 'apiLogs', sweeper: 'sweeperLogs' };
     const fn = (
       id: string,
       file: string,
@@ -71,6 +74,7 @@ export class BookingService extends Construct {
         entry: `services/booking/src/handlers/${file}.ts`,
         functionName: `seatlock-${label}-${name}`,
         logGroupName: `/seatlock/${label}/${name}`,
+        ...(legacyLogIds[name] ? { logGroupId: legacyLogIds[name] } : {}),
         ...(extra.timeout ? { timeout: extra.timeout } : {}),
         environment: { ...baseEnv, ...extra.env },
       });
@@ -239,6 +243,7 @@ export class BookingService extends Construct {
     const api = throttledHttpApi(this, 'Api', {
       apiName: `seatlock-${label}`,
       accessLogGroupName: `/seatlock/${label}/api-access`,
+      accessLogGroupId: 'api-accessLogs',
       throttle: props.throttle,
       handler: apiFn,
       routes: [

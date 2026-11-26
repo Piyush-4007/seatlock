@@ -12,6 +12,8 @@ export interface ThrottledApiProps {
   handler: IFunction;
   routes: [apigw.HttpMethod, string][];
   authReason: string;
+  /** Construct id for the access-log group; keep stable for already-deployed APIs. */
+  accessLogGroupId?: string;
 }
 
 /** HTTP API with one Lambda integration, a throttled $default stage and JSON access logs. */
@@ -26,7 +28,7 @@ export function throttledHttpApi(
     autoDeploy: true,
     throttle: p.throttle,
   });
-  const accessLogs = new logs.LogGroup(scope, `${id}AccessLogs`, {
+  const accessLogs = new logs.LogGroup(scope, p.accessLogGroupId ?? `${id}AccessLogs`, {
     logGroupName: p.accessLogGroupName,
     retention: logs.RetentionDays.TWO_WEEKS,
   });
