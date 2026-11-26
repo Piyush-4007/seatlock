@@ -25,8 +25,8 @@ describe('GitHub OIDC deploy role', () => {
               StringEquals: { 'token.actions.githubusercontent.com:aud': 'sts.amazonaws.com' },
               StringLike: {
                 'token.actions.githubusercontent.com:sub': [
-                  'repo:Piyush-4007/seatlock:ref:refs/heads/main',
-                  'repo:Piyush-4007/seatlock:environment:prod',
+                  'repo:Piyush-4007@146482787/seatlock@1472470124:ref:refs/heads/main',
+                  'repo:Piyush-4007@146482787/seatlock@1472470124:environment:prod',
                 ],
               },
             },

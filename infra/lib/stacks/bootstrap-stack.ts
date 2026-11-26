@@ -23,7 +23,8 @@ export class BootstrapStack extends Stack {
       clientIds: ['sts.amazonaws.com'],
     });
 
-    const { owner, repo, branch, environment } = config.github;
+    const { owner, ownerId, repo, repoId, branch, environment } = config.github;
+    const subject = `repo:${owner}@${ownerId}/${repo}@${repoId}`;
     this.deployRole = new iam.Role(this, 'GitHubDeployRole', {
       roleName: 'SeatlockGitHubDeploy',
       description: 'Assumed by GitHub Actions (OIDC) to run cdk deploy for Seatlock',
@@ -35,8 +36,8 @@ export class BootstrapStack extends Stack {
         StringLike: {
           // Only main-branch pushes and the protected "prod" environment can deploy.
           'token.actions.githubusercontent.com:sub': [
-            `repo:${owner}/${repo}:ref:refs/heads/${branch}`,
-            `repo:${owner}/${repo}:environment:${environment}`,
+            `${subject}:ref:refs/heads/${branch}`,
+            `${subject}:environment:${environment}`,
           ],
         },
       }),

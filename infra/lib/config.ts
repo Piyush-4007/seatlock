@@ -12,6 +12,13 @@ export const config = {
   github: {
     owner: 'Piyush-4007',
     repo: 'seatlock',
+    /**
+     * GitHub issues "immutable" OIDC subjects for this repo:
+     * repo:<owner>@<ownerId>/<repo>@<repoId>:... Pinning the numeric IDs means a
+     * re-created repo with the same name can't deploy. (gh api repos/<o>/<r>/actions/oidc/customization/sub)
+     */
+    ownerId: '146482787',
+    repoId: '1472470124',
     branch: 'main',
     environment: 'prod',
   },
