@@ -9,6 +9,12 @@ export const config = {
   primaryRegion: 'ap-south-1',
   /** The two regions that sell tickets (escrow pair). */
   sellingRegions: ['ap-south-1', 'ap-south-2'] as const,
+  /** Regions running the booking service. Sprint 1: Mumbai only; Sprint 4 adds Hyderabad. */
+  bookingRegions: ['ap-south-1'] as readonly string[],
+  tableName: 'seatlock',
+  holdTtlSeconds: 300,
+  /** Per-region API stage throttle until admission tokens exist (Sprint 3). */
+  apiThrottle: { rateLimit: 50, burstLimit: 100 },
   github: {
     owner: 'Piyush-4007',
     repo: 'seatlock',

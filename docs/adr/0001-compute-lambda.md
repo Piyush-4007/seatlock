@@ -8,7 +8,7 @@ Traffic is extremely spiky: near zero most of the time, then a flash sale that g
 
 ## Decision
 
-All request handling and background jobs run on **AWS Lambda, Node.js 22, ARM64 (Graviton)**, behind API Gateway HTTP APIs and EventBridge Scheduler. Lambdas run **outside a VPC** (DynamoDB, SQS and Step Functions are reached over public AWS endpoints), so no NAT Gateway is needed.
+All request handling and background jobs run on **AWS Lambda, Node.js 24 LTS, ARM64 (Graviton)**. Node.js 26 is available but only reached LTS in Oct 2026; the cdk-nag "latest runtime" rule is suppressed with that reason and revisited once 26 has been GA on Lambda in both regions for a while, behind API Gateway HTTP APIs and EventBridge Scheduler. Lambdas run **outside a VPC** (DynamoDB, SQS and Step Functions are reached over public AWS endpoints), so no NAT Gateway is needed.
 
 ## Alternatives
 

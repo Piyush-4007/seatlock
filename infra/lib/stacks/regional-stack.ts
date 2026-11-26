@@ -2,18 +2,22 @@ import { Stack, type StackProps } from 'aws-cdk-lib';
 import * as ssm from 'aws-cdk-lib/aws-ssm';
 import type { Construct } from 'constructs';
 import { config, regionLabel } from '../config.js';
+import { BookingService } from '../constructs/booking-service.js';
 
 export interface RegionalStackProps extends StackProps {
-  /** Short git SHA of the deployed commit, so each region reports what it runs. */
+  /** Git SHA of the deployed commit, so each region reports what it runs. */
   readonly version: string;
+  /** Deploy the booking API + sweeper in this region. */
+  readonly booking: boolean;
 }
 
 /**
- * Everything that runs in one selling region (API, Lambdas, queues, schedules).
- * Sprint 0: only a version marker, so the deploy pipeline can be proven end to end.
- * Sprint 1 adds the table, hold API and sweeper here.
+ * Everything that runs in one selling region. The table itself lives in the
+ * data stack (a global table replica exists in each selling region).
  */
 export class RegionalStack extends Stack {
+  public readonly booking?: BookingService;
+
   constructor(scope: Construct, id: string, props: RegionalStackProps) {
     super(scope, id, props);
 
@@ -22,5 +26,13 @@ export class RegionalStack extends Stack {
       stringValue: props.version,
       description: 'Git SHA currently deployed to this region',
     });
+
+    if (props.booking) {
+      this.booking = new BookingService(this, 'Booking', {
+        version: props.version,
+        holdTtlSeconds: config.holdTtlSeconds,
+        throttle: config.apiThrottle,
+      });
+    }
   }
 }

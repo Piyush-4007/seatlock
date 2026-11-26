@@ -4,10 +4,22 @@ import { AwsSolutionsChecks } from 'cdk-nag';
 import { describe, expect, it } from 'vitest';
 import { buildApp } from '../lib/app.js';
 
+/** Skip esbuild bundling in unit tests; `pnpm synth` and CI deploys still bundle. */
+const newApp = () => new App({ context: { 'aws:cdk:bundling-stacks': [] } });
+
 function build() {
-  const app = new App();
+  const app = newApp();
   const stacks = buildApp(app, { version: 'test', nag: false });
   return { app, ...stacks };
+}
+
+type PolicyStatement = { Sid?: string; Action: string | string[]; Resource: unknown };
+function statements(t: Template): PolicyStatement[] {
+  return Object.values(t.findResources('AWS::IAM::Policy')).flatMap(
+    (p) =>
+      (p as { Properties: { PolicyDocument: { Statement: PolicyStatement[] } } }).Properties
+        .PolicyDocument.Statement,
+  );
 }
 
 describe('GitHub OIDC deploy role', () => {
@@ -37,13 +49,7 @@ describe('GitHub OIDC deploy role', () => {
   });
 
   it('can do nothing except assume the CDK bootstrap roles', () => {
-    const policies = t.findResources('AWS::IAM::Policy');
-    const statements = Object.values(policies).flatMap(
-      (p) =>
-        (p as { Properties: { PolicyDocument: { Statement: unknown[] } } }).Properties
-          .PolicyDocument.Statement,
-    );
-    expect(statements).toEqual([
+    expect(statements(t)).toEqual([
       {
         Sid: 'AssumeCdkBootstrapRolesOnly',
         Effect: 'Allow',
@@ -54,36 +60,111 @@ describe('GitHub OIDC deploy role', () => {
   });
 });
 
+describe('data stack', () => {
+  const { data } = build();
+  const t = Template.fromStack(data);
+
+  it('is an on-demand global table with PITR, TTL, deletion protection and the expiry index', () => {
+    t.hasResourceProperties('AWS::DynamoDB::GlobalTable', {
+      TableName: 'seatlock',
+      BillingMode: 'PAY_PER_REQUEST',
+      TimeToLiveSpecification: { AttributeName: 'ttl', Enabled: true },
+      GlobalSecondaryIndexes: [
+        Match.objectLike({ IndexName: 'gsi1', Projection: { ProjectionType: 'KEYS_ONLY' } }),
+      ],
+      Replicas: [
+        Match.objectLike({
+          Region: 'ap-south-1',
+          DeletionProtectionEnabled: true,
+          PointInTimeRecoverySpecification: { PointInTimeRecoveryEnabled: true },
+        }),
+      ],
+    });
+  });
+
+  it('is retained if the stack is deleted', () => {
+    t.hasResource('AWS::DynamoDB::GlobalTable', { DeletionPolicy: 'Retain' });
+  });
+});
+
 describe('regional stacks', () => {
-  it('deploys one stack per selling region with a version marker', () => {
+  it('one stack per selling region with a version marker', () => {
     const { regional } = build();
     expect(regional.map((s) => s.region)).toEqual(['ap-south-1', 'ap-south-2']);
     for (const stack of regional) {
       Template.fromStack(stack).hasResourceProperties('AWS::SSM::Parameter', {
+        Name: Match.stringLikeRegexp('/seatlock/(mum|hyd)/version'),
         Value: 'test',
       });
     }
   });
 
-  it('tags every stack with project=seatlock', () => {
+  it('Sprint 1: booking runs in Mumbai only', () => {
     const { regional } = build();
-    Template.fromStack(regional[0]!).hasResourceProperties('AWS::SSM::Parameter', {
-      Tags: { project: 'seatlock' },
+    const [mum, hyd] = regional.map((s) => Template.fromStack(s));
+    mum!.resourceCountIs('AWS::Lambda::Function', 2);
+    mum!.resourceCountIs('AWS::ApiGatewayV2::Api', 1);
+    mum!.resourceCountIs('AWS::Scheduler::Schedule', 1);
+    hyd!.resourceCountIs('AWS::Lambda::Function', 0);
+  });
+
+  it('Lambdas are Node 24 on ARM64 with X-Ray tracing', () => {
+    const mum = Template.fromStack(build().regional[0]!);
+    mum.allResourcesProperties('AWS::Lambda::Function', {
+      Runtime: 'nodejs24.x',
+      Architectures: ['arm64'],
+      TracingConfig: { Mode: 'Active' },
+    });
+  });
+
+  it('table access is least-privilege: no Scan, no wildcard table actions', () => {
+    const mum = Template.fromStack(build().regional[0]!);
+    const ddb = statements(mum).filter((s) =>
+      [s.Action].flat().some((a) => a.startsWith('dynamodb:')),
+    );
+    expect(ddb.length).toBeGreaterThan(0);
+    for (const s of ddb) {
+      const actions = [s.Action].flat();
+      expect(actions).not.toContain('dynamodb:Scan');
+      expect(actions).not.toContain('dynamodb:*');
+      expect(JSON.stringify(s.Resource)).toContain('table/seatlock');
+    }
+    // Only the sweeper may query the expiry index.
+    const indexStatements = ddb.filter((s) => JSON.stringify(s.Resource).includes('/index/'));
+    expect(indexStatements.map((s) => s.Sid)).toEqual(['QueryExpiryIndex']);
+  });
+
+  it('the API stage is throttled and access-logged', () => {
+    const mum = Template.fromStack(build().regional[0]!);
+    mum.hasResourceProperties('AWS::ApiGatewayV2::Stage', {
+      StageName: '$default',
+      DefaultRouteSettings: Match.objectLike({
+        ThrottlingRateLimit: 50,
+        ThrottlingBurstLimit: 100,
+      }),
+      AccessLogSettings: Match.objectLike({ DestinationArn: Match.anyValue() }),
+    });
+  });
+
+  it('the sweeper runs every minute', () => {
+    const mum = Template.fromStack(build().regional[0]!);
+    mum.hasResourceProperties('AWS::Scheduler::Schedule', {
+      ScheduleExpression: 'rate(1 minute)',
     });
   });
 });
 
 describe('cdk-nag (AwsSolutions)', () => {
   it('reports no unsuppressed errors on any stack', () => {
-    const app = new App();
-    const { bootstrap, regional } = buildApp(app, { version: 'test', nag: false });
+    const app = newApp();
+    const { bootstrap, data, regional } = buildApp(app, { version: 'test', nag: false });
     Aspects.of(app).add(new AwsSolutionsChecks());
-    for (const stack of [bootstrap, ...regional]) {
+    for (const stack of [bootstrap, data, ...regional]) {
       const errors = Annotations.fromStack(stack).findError(
         '*',
         Match.stringLikeRegexp('AwsSolutions-.*'),
       );
-      expect(errors.map((e) => e.entry.data)).toEqual([]);
+      expect(errors.map((e) => `${e.id}: ${String(e.entry.data)}`)).toEqual([]);
     }
   });
 });

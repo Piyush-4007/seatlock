@@ -17,6 +17,13 @@ jobs:
   check:
     name: lint · typecheck · test · synth
     runs-on: ubuntu-latest
+    services:
+      dynamodb:
+        image: amazon/dynamodb-local:latest
+        ports: ['8000:8000']
+    env:
+      DDB_ENDPOINT: http://localhost:8000
+      PROPERTY_RUNS: '200'
     steps:
       - uses: actions/checkout@v5
       - uses: pnpm/action-setup@v4
@@ -56,9 +63,9 @@ jobs:
           role-to-assume: arn:aws:iam::228873781549:role/SeatlockGitHubDeploy
           aws-region: ap-south-1
           role-session-name: seatlock-gha-${{ github.run_id }}
-      - name: cdk deploy regional stacks
+      - name: cdk deploy data + regional stacks
         working-directory: infra
         env:
           SEATLOCK_VERSION: ${{ github.sha }}
         # Seatlock-Bootstrap is deployed by hand only; CI never touches its own role.
-        run: pnpm exec cdk deploy 'Seatlock-Regional-*' --require-approval never --ci
+        run: pnpm exec cdk deploy Seatlock-Data 'Seatlock-Regional-*' --require-approval never --ci

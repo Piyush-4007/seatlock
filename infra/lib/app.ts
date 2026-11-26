@@ -2,6 +2,7 @@ import { App, Aspects, Tags } from 'aws-cdk-lib';
 import { AwsSolutionsChecks } from 'cdk-nag';
 import { config, regionLabel } from './config.js';
 import { BootstrapStack } from './stacks/bootstrap-stack.js';
+import { DataStack } from './stacks/data-stack.js';
 import { RegionalStack } from './stacks/regional-stack.js';
 
 export interface BuildOptions {
@@ -21,18 +22,25 @@ export function buildApp(app: App, opts: BuildOptions = {}) {
     description: 'Seatlock: GitHub OIDC deploy role (deployed manually once)',
   });
 
-  const regional = config.sellingRegions.map(
-    (region) =>
-      new RegionalStack(app, `Seatlock-Regional-${regionLabel(region)}`, {
-        env: { account: config.account, region },
-        description: `Seatlock regional stack (${region})`,
-        version,
-      }),
-  );
+  const data = new DataStack(app, 'Seatlock-Data', {
+    env: { account: config.account, region: config.primaryRegion },
+    description: 'Seatlock: DynamoDB global table (retained, deletion-protected)',
+  });
+
+  const regional = config.sellingRegions.map((region) => {
+    const stack = new RegionalStack(app, `Seatlock-Regional-${regionLabel(region)}`, {
+      env: { account: config.account, region },
+      description: `Seatlock regional stack (${region})`,
+      version,
+      booking: config.bookingRegions.includes(region),
+    });
+    stack.addDependency(data);
+    return stack;
+  });
 
   if (opts.nag ?? true) {
     Aspects.of(app).add(new AwsSolutionsChecks({ verbose: true }));
   }
 
-  return { bootstrap, regional };
+  return { bootstrap, data, regional };
 }

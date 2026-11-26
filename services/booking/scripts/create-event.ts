@@ -1,0 +1,59 @@
+/**
+ * Creates a test event in the Seatlock table.
+ *
+ *   . .\scripts\aws-env.ps1          (from the repo root, loads creds)
+ *   pnpm --filter @seatlock/booking create-event --event demo1 --mode SEATED --capacity 100
+ *
+ * Options: --event <id> --mode SEATED|GA --capacity <n> [--block-size 50] [--shards 10]
+ *          [--region ap-south-1] [--owner ap-south-1] [--endpoint http://localhost:8000]
+ */
+import { parseArgs } from 'node:util';
+import { makeDocClient } from '@seatlock/shared/ddb';
+import { TABLE_NAME } from '@seatlock/shared/table';
+import { createEvent } from '../src/events.js';
+
+const { values } = parseArgs({
+  options: {
+    event: { type: 'string' },
+    name: { type: 'string' },
+    mode: { type: 'string', default: 'SEATED' },
+    capacity: { type: 'string', default: '100' },
+    'block-size': { type: 'string', default: '50' },
+    shards: { type: 'string', default: '10' },
+    region: { type: 'string', default: 'ap-south-1' },
+    owner: { type: 'string' },
+    endpoint: { type: 'string' },
+    table: { type: 'string', default: TABLE_NAME },
+  },
+});
+
+if (!values.event) throw new Error('--event is required');
+const mode = values.mode === 'GA' ? 'GA' : 'SEATED';
+const owner = values.owner ?? values.region!;
+const ddb = makeDocClient({
+  region: values.region,
+  ...(values.endpoint ? { endpoint: values.endpoint } : {}),
+});
+
+const layout = await createEvent(ddb, values.table!, {
+  eventId: values.event,
+  name: values.name ?? values.event,
+  mode,
+  capacity: Number(values.capacity),
+  blockSize: Number(values['block-size']),
+  shards: Number(values.shards),
+  ownerFor: () => owner,
+});
+
+console.log(
+  JSON.stringify(
+    {
+      eventId: layout.eventId,
+      mode: layout.mode,
+      blocks: layout.blocks.map((b) => ({ block: b.block, owner: b.owner, seats: b.seats.length })),
+      shards: layout.shards,
+    },
+    null,
+    2,
+  ),
+);
