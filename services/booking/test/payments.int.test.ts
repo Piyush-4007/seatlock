@@ -28,7 +28,7 @@ suite('payments + booking saga on DynamoDB Local', () => {
     await new DynamoDBClient({
       endpoint: DDB_ENDPOINT,
       region: 'local',
-      credentials: { accessKeyId: 'l', secretAccessKey: 'l' },
+      credentials: { accessKeyId: 'local', secretAccessKey: 'local' },
     }).send(new CreateTableCommand(localTableInput(gwTable)));
   });
   afterAll(async () => drop());

@@ -18,7 +18,7 @@ suite('mock gateway on DynamoDB Local', () => {
     await new DynamoDBClient({
       endpoint: ENDPOINT,
       region: 'local',
-      credentials: { accessKeyId: 'l', secretAccessKey: 'l' },
+      credentials: { accessKeyId: 'local', secretAccessKey: 'local' },
     }).send(new CreateTableCommand(localTableInput(table)));
     ddb = makeDocClient({ endpoint: ENDPOINT! });
   });
