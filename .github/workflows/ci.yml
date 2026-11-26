@@ -63,9 +63,9 @@ jobs:
           role-to-assume: arn:aws:iam::228873781549:role/SeatlockGitHubDeploy
           aws-region: ap-south-1
           role-session-name: seatlock-gha-${{ github.run_id }}
-      - name: cdk deploy data + regional stacks
+      - name: cdk deploy data, mock gateway, regional stacks
         working-directory: infra
         env:
           SEATLOCK_VERSION: ${{ github.sha }}
         # Seatlock-Bootstrap is deployed by hand only; CI never touches its own role.
-        run: pnpm exec cdk deploy Seatlock-Data 'Seatlock-Regional-*' --require-approval never --ci
+        run: pnpm exec cdk deploy Seatlock-Data Seatlock-MockGateway 'Seatlock-Regional-*' --require-approval never --ci

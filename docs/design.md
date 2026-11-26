@@ -131,7 +131,11 @@ PENDING_PAYMENT ─paid→ PAID ─seats SOLD→ CONFIRMING ─peer sees SOLD→
        └─hold expired, no payment→ EXPIRED (intent cancelled)
 ```
 
-Refunds run on Step Functions (ADR-0004). The reconciler checks every capture → ticket or refund (G4).
+Refunds run on Step Functions (ADR-0004). The reconciler checks every capture → ticket or refund (G4), and re-drives any stale capture it finds (ADR-0008).
+
+**Settle before release (Sprint 2).** Before a hold is released (expiry or buyer cancel), its order is settled with the gateway first: cancel the intent; if the gateway says it was already captured, apply the capture (confirm). So a lost `payment.captured` webhook is caught at expiry, and an intent can't be paid after its seats are back on sale.
+
+**Where a refund can still happen** (single region): only when a hold is released _without_ settlement, which is a bug in one region or the takeover path of Sprint 4. The delivery-chaos property test forces exactly this case.
 
 ## 7. Failure table
 

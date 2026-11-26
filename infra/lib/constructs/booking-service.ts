@@ -1,112 +1,187 @@
 import { CfnOutput, Duration, Stack } from 'aws-cdk-lib';
 import * as apigw from 'aws-cdk-lib/aws-apigatewayv2';
-import { HttpLambdaIntegration } from 'aws-cdk-lib/aws-apigatewayv2-integrations';
+import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch';
 import * as iam from 'aws-cdk-lib/aws-iam';
-import * as lambda from 'aws-cdk-lib/aws-lambda';
-import { NodejsFunction } from 'aws-cdk-lib/aws-lambda-nodejs';
+import type { NodejsFunction } from 'aws-cdk-lib/aws-lambda-nodejs';
+import { SqsEventSource } from 'aws-cdk-lib/aws-lambda-event-sources';
 import * as logs from 'aws-cdk-lib/aws-logs';
 import * as scheduler from 'aws-cdk-lib/aws-scheduler';
 import * as targets from 'aws-cdk-lib/aws-scheduler-targets';
+import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
+import * as sfn from 'aws-cdk-lib/aws-stepfunctions';
+import * as tasks from 'aws-cdk-lib/aws-stepfunctions-tasks';
 import * as ssm from 'aws-cdk-lib/aws-ssm';
 import { NagSuppressions } from 'cdk-nag';
 import { Construct } from 'constructs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { config, regionLabel } from '../config.js';
-
-const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
-const entry = (p: string) => path.join(repoRoot, 'services/booking/src', p);
+import { throttledHttpApi } from './http-api.js';
+import { seatlockFunction, suppressSecretSuffix } from './node-fn.js';
+import { queueWithDlq } from './queues.js';
 
 export interface BookingServiceProps {
   version: string;
   holdTtlSeconds: number;
-  /** Per-region API throttle: keeps an open Sprint 1 API from running up a bill. */
   throttle: { rateLimit: number; burstLimit: number };
+  /** SSM parameter holding the payment gateway's base URL (resolved at deploy time). */
+  gatewayUrlParam: string;
 }
 
 /**
- * Sprint 1 booking service for one region: HTTP API (holds), the expiry
- * sweeper on a 1-minute schedule, and least-privilege roles for both.
+ * The booking service for one region:
+ *  - HTTP API: holds, orders, gateway webhooks
+ *  - webhook intake queue -> worker (order state machine)
+ *  - refund workflow (Step Functions Standard)
+ *  - sweeper (every minute) and reconciler (nightly)
+ *  - least-privilege roles, alarms on the money invariants
  */
 export class BookingService extends Construct {
-  public readonly api: apigw.HttpApi;
-
   constructor(scope: Construct, id: string, props: BookingServiceProps) {
     super(scope, id);
     const stack = Stack.of(this);
     const label = regionLabel(stack.region);
     const tableArn = `arn:aws:dynamodb:${stack.region}:${stack.account}:table/${config.tableName}`;
+    const gatewaySecret = secretsmanager.Secret.fromSecretNameV2(
+      this,
+      'GatewaySecret',
+      config.secrets.gateway,
+    );
+    const ticketSecret = secretsmanager.Secret.fromSecretNameV2(
+      this,
+      'TicketSecret',
+      config.secrets.tickets,
+    );
 
-    const fnDefaults = {
-      runtime: lambda.Runtime.NODEJS_24_X,
-      architecture: lambda.Architecture.ARM_64,
-      memorySize: 512,
-      tracing: lambda.Tracing.ACTIVE,
-      projectRoot: repoRoot,
-      depsLockFilePath: path.join(repoRoot, 'pnpm-lock.yaml'),
-      bundling: {
-        minify: true,
-        sourceMap: true,
-        target: 'node24',
-        externalModules: ['@aws-sdk/*'],
+    const { queue: webhookQueue } = queueWithDlq(this, 'Webhooks', `seatlock-${label}-webhooks`);
+
+    const baseEnv = {
+      TABLE_NAME: config.tableName,
+      HOLD_TTL_SECONDS: String(props.holdTtlSeconds),
+      SEATLOCK_VERSION: props.version,
+      GATEWAY_URL: ssm.StringParameter.valueForStringParameter(this, props.gatewayUrlParam),
+      GATEWAY_SECRET_ID: config.secrets.gateway,
+      TICKET_SECRET_ID: config.secrets.tickets,
+    };
+    const fn = (
+      id: string,
+      file: string,
+      name: string,
+      extra: { timeout?: Duration; env?: Record<string, string> } = {},
+    ) =>
+      seatlockFunction(this, id, {
+        entry: `services/booking/src/handlers/${file}.ts`,
+        functionName: `seatlock-${label}-${name}`,
+        logGroupName: `/seatlock/${label}/${name}`,
+        ...(extra.timeout ? { timeout: extra.timeout } : {}),
+        environment: { ...baseEnv, ...extra.env },
+      });
+    const tableAccess = (f: NodejsFunction, actions: string[]) =>
+      f.addToRolePolicy(
+        new iam.PolicyStatement({
+          sid: 'TableAccess',
+          actions: actions.map((a) => `dynamodb:${a}`),
+          resources: [tableArn],
+        }),
+      );
+    const readSecrets = (f: NodejsFunction) => {
+      gatewaySecret.grantRead(f);
+      ticketSecret.grantRead(f);
+      suppressSecretSuffix(f, [config.secrets.gateway, config.secrets.tickets]);
+    };
+    const RW = ['GetItem', 'PutItem', 'UpdateItem', 'ConditionCheckItem', 'Query'];
+
+    // --- refund workflow ----------------------------------------------------
+    const refundTaskFn = fn('RefundTaskFn', 'refund-task', 'refund-task', {
+      timeout: Duration.seconds(20),
+    });
+    tableAccess(refundTaskFn, ['GetItem', 'UpdateItem']);
+    readSecrets(refundTaskFn);
+
+    const retry = {
+      errors: ['States.ALL'],
+      interval: Duration.seconds(2),
+      maxAttempts: 6,
+      backoffRate: 2,
+    };
+    const request = new tasks.LambdaInvoke(this, 'RequestRefund', {
+      lambdaFunction: refundTaskFn,
+      payload: sfn.TaskInput.fromObject({
+        action: 'request',
+        'orderId.$': '$.orderId',
+        'intentId.$': '$.intentId',
+        'reason.$': '$.reason',
+      }),
+      resultSelector: { 'refundId.$': '$.Payload.refundId' },
+      resultPath: '$.req',
+    }).addRetry(retry);
+    const check = new tasks.LambdaInvoke(this, 'CheckRefund', {
+      lambdaFunction: refundTaskFn,
+      payload: sfn.TaskInput.fromObject({
+        action: 'check',
+        'orderId.$': '$.orderId',
+        'intentId.$': '$.intentId',
+        'reason.$': '$.reason',
+        'refundId.$': '$.req.refundId',
+      }),
+      resultSelector: { 'done.$': '$.Payload.done' },
+      resultPath: '$.check',
+    }).addRetry(retry);
+    const wait = new sfn.Wait(this, 'WaitForGateway', {
+      time: sfn.WaitTime.duration(Duration.seconds(5)),
+    });
+    const done = new sfn.Succeed(this, 'Refunded');
+    const definition = request
+      .next(wait)
+      .next(check)
+      .next(
+        new sfn.Choice(this, 'IsRefunded?')
+          .when(sfn.Condition.booleanEquals('$.check.done', true), done)
+          .otherwise(wait),
+      );
+
+    const refundMachine = new sfn.StateMachine(this, 'RefundWorkflow', {
+      stateMachineName: `seatlock-${label}-refund`,
+      stateMachineType: sfn.StateMachineType.STANDARD,
+      definitionBody: sfn.DefinitionBody.fromChainable(definition),
+      timeout: Duration.hours(1),
+      tracingEnabled: true,
+      logs: {
+        destination: new logs.LogGroup(this, 'RefundWorkflowLogs', {
+          logGroupName: `/seatlock/${label}/refund-workflow`,
+          retention: logs.RetentionDays.TWO_WEEKS,
+        }),
+        level: sfn.LogLevel.ALL,
       },
-      environment: {
-        TABLE_NAME: config.tableName,
-        HOLD_TTL_SECONDS: String(props.holdTtlSeconds),
-        SEATLOCK_VERSION: props.version,
-        NODE_OPTIONS: '--enable-source-maps',
-      },
+    });
+    const startRefund = (f: NodejsFunction) => {
+      refundMachine.grantStartExecution(f);
+      f.addEnvironment('REFUND_STATE_MACHINE_ARN', refundMachine.stateMachineArn);
     };
 
-    const logGroup = (name: string) =>
-      new logs.LogGroup(this, `${name}Logs`, {
-        logGroupName: `/seatlock/${label}/${name}`,
-        retention: logs.RetentionDays.TWO_WEEKS,
-      });
+    // --- API ------------------------------------------------------------------
+    const apiFn = fn('ApiFn', 'api', 'api', { env: { WEBHOOK_QUEUE_URL: webhookQueue.queueUrl } });
+    tableAccess(apiFn, [...RW, 'DeleteItem']);
+    readSecrets(apiFn);
+    webhookQueue.grantSendMessages(apiFn);
+    startRefund(apiFn);
 
-    // --- API function -------------------------------------------------------
-    const apiFn = new NodejsFunction(this, 'ApiFn', {
-      ...fnDefaults,
-      functionName: `seatlock-${label}-api`,
-      entry: entry('handlers/api.ts'),
-      timeout: Duration.seconds(10),
-      logGroup: logGroup('api'),
+    // --- webhook worker -------------------------------------------------------
+    const workerFn = fn('WebhookWorkerFn', 'webhook-worker', 'webhook-worker', {
+      timeout: Duration.seconds(30),
     });
-    apiFn.addToRolePolicy(
-      new iam.PolicyStatement({
-        sid: 'HoldsReadWrite',
-        actions: [
-          'dynamodb:GetItem',
-          'dynamodb:PutItem',
-          'dynamodb:UpdateItem',
-          'dynamodb:DeleteItem',
-          'dynamodb:ConditionCheckItem',
-          'dynamodb:Query',
-        ],
-        resources: [tableArn],
+    tableAccess(workerFn, RW);
+    readSecrets(workerFn);
+    startRefund(workerFn);
+    workerFn.addEventSource(
+      new SqsEventSource(webhookQueue, {
+        batchSize: 10,
+        reportBatchItemFailures: true,
+        maxConcurrency: 2,
       }),
     );
 
-    // --- Sweeper function ---------------------------------------------------
-    const sweeperFn = new NodejsFunction(this, 'SweeperFn', {
-      ...fnDefaults,
-      functionName: `seatlock-${label}-sweeper`,
-      entry: entry('handlers/sweeper.ts'),
-      timeout: Duration.seconds(55),
-      logGroup: logGroup('sweeper'),
-    });
-    sweeperFn.addToRolePolicy(
-      new iam.PolicyStatement({
-        sid: 'SweepHolds',
-        actions: [
-          'dynamodb:GetItem',
-          'dynamodb:PutItem',
-          'dynamodb:UpdateItem',
-          'dynamodb:ConditionCheckItem',
-        ],
-        resources: [tableArn],
-      }),
-    );
+    // --- sweeper --------------------------------------------------------------
+    const sweeperFn = fn('SweeperFn', 'sweeper', 'sweeper', { timeout: Duration.seconds(55) });
+    tableAccess(sweeperFn, RW);
     sweeperFn.addToRolePolicy(
       new iam.PolicyStatement({
         sid: 'QueryExpiryIndex',
@@ -114,97 +189,109 @@ export class BookingService extends Construct {
         resources: [`${tableArn}/index/gsi1`],
       }),
     );
-
+    readSecrets(sweeperFn);
+    startRefund(sweeperFn);
     new scheduler.Schedule(this, 'SweepEveryMinute', {
       schedule: scheduler.ScheduleExpression.rate(Duration.minutes(1)),
       target: new targets.LambdaInvoke(sweeperFn, { retryAttempts: 0 }),
-      description: 'Release expired seat holds (G5)',
+      description: 'Release expired seat holds after settling their orders (G5)',
     });
 
-    // --- HTTP API -----------------------------------------------------------
-    this.api = new apigw.HttpApi(this, 'Api', {
-      apiName: `seatlock-${label}`,
-      createDefaultStage: false,
+    // --- reconciler -----------------------------------------------------------
+    const reconFn = fn('ReconcilerFn', 'reconciler', 'reconciler', {
+      timeout: Duration.minutes(5),
     });
-    const stage = this.api.addStage('PublicStage', {
-      stageName: '$default',
-      autoDeploy: true,
-      throttle: props.throttle,
+    tableAccess(reconFn, ['GetItem', 'PutItem']);
+    readSecrets(reconFn);
+    new scheduler.Schedule(this, 'ReconcileNightly', {
+      schedule: scheduler.ScheduleExpression.cron({ hour: '20', minute: '30' }), // 02:00 IST
+      target: new targets.LambdaInvoke(reconFn, { retryAttempts: 2 }),
+      description:
+        'Every captured payment ends in a ticket or a refund (G4); no order keeps two captures (G3)',
     });
-    const accessLogs = logGroup('api-access');
-    const cfnStage = stage.node.defaultChild as apigw.CfnStage;
-    cfnStage.accessLogSettings = {
-      destinationArn: accessLogs.logGroupArn,
-      format: JSON.stringify({
-        requestId: '$context.requestId',
-        ip: '$context.identity.sourceIp',
-        route: '$context.routeKey',
-        status: '$context.status',
-        latencyMs: '$context.responseLatency',
-        integrationLatencyMs: '$context.integrationLatency',
-      }),
-    };
 
-    const integration = new HttpLambdaIntegration('ApiIntegration', apiFn);
-    for (const [method, p] of [
-      [apigw.HttpMethod.GET, '/health'],
-      [apigw.HttpMethod.POST, '/holds'],
-      [apigw.HttpMethod.GET, '/holds/{holdId}'],
-      [apigw.HttpMethod.DELETE, '/holds/{holdId}'],
-    ] as const) {
-      this.api.addRoutes({ path: p, methods: [method], integration });
-    }
-
-    new ssm.StringParameter(this, 'ApiUrlParam', {
-      parameterName: `/${config.project}/${label}/api-url`,
-      stringValue: this.api.apiEndpoint,
-    });
-    new CfnOutput(stack, 'ApiUrl', { value: this.api.apiEndpoint });
-
-    // --- cdk-nag: documented exceptions --------------------------------------
-    NagSuppressions.addResourceSuppressions(
-      [apiFn, sweeperFn],
-      [
-        {
-          id: 'AwsSolutions-IAM4',
-          reason:
-            "AWSLambdaBasicExecutionRole only grants writing this function's own CloudWatch logs.",
-          appliesTo: [
-            'Policy::arn:<AWS::Partition>:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole',
-          ],
-        },
-        {
-          id: 'AwsSolutions-IAM5',
-          reason:
-            'X-Ray PutTraceSegments/PutTelemetryRecords do not support resource-level permissions.',
-          appliesTo: ['Resource::*'],
-        },
-        {
-          id: 'AwsSolutions-L1',
-          reason:
-            'Pinned to Node.js 24 (mature LTS). Node.js 26 reached LTS in Oct 2026; move after it has been GA on Lambda in both regions for a while (ADR-0001).',
-        },
-      ],
-      true,
-    );
     NagSuppressions.addStackSuppressions(stack, [
       {
         id: 'AwsSolutions-IAM5',
         reason:
-          'EventBridge Scheduler role generated by CDK may invoke the sweeper function and its versions/aliases (<fn>:*), nothing else.',
-        appliesTo: [{ regex: '/^Resource::<BookingSweeperFn[A-Za-z0-9]+[.]Arn>:[*]$/g' }],
+          'CDK-generated roles may invoke a specific function and its versions/aliases (<fn>:*), nothing else.',
+        appliesTo: [
+          { regex: '/^Resource::<BookingRefundTaskFn[A-Za-z0-9]+[.]Arn>:[*]$/g' },
+          { regex: '/^Resource::<BookingSweeperFn[A-Za-z0-9]+[.]Arn>:[*]$/g' },
+          { regex: '/^Resource::<BookingReconcilerFn[A-Za-z0-9]+[.]Arn>:[*]$/g' },
+        ],
       },
     ]);
     NagSuppressions.addResourceSuppressions(
-      this.api,
+      refundMachine,
       [
         {
-          id: 'AwsSolutions-APIG4',
+          id: 'AwsSolutions-IAM5',
           reason:
-            'Sprint 1 test API, throttled per stage. Sprint 3 adds signed admission tokens checked at CloudFront and in the handler.',
+            'Step Functions log delivery and X-Ray actions require Resource "*" (AWS documented); scoped to this state machine role.',
+          appliesTo: ['Resource::*'],
         },
       ],
       true,
     );
+
+    // --- HTTP API -------------------------------------------------------------
+    const api = throttledHttpApi(this, 'Api', {
+      apiName: `seatlock-${label}`,
+      accessLogGroupName: `/seatlock/${label}/api-access`,
+      throttle: props.throttle,
+      handler: apiFn,
+      routes: [
+        [apigw.HttpMethod.GET, '/health'],
+        [apigw.HttpMethod.POST, '/holds'],
+        [apigw.HttpMethod.GET, '/holds/{holdId}'],
+        [apigw.HttpMethod.DELETE, '/holds/{holdId}'],
+        [apigw.HttpMethod.POST, '/orders'],
+        [apigw.HttpMethod.GET, '/orders/{orderId}'],
+        [apigw.HttpMethod.POST, '/webhooks/payment'],
+      ],
+      authReason:
+        'Throttled per stage. Webhooks are HMAC-verified in the handler. Sprint 3 adds signed admission tokens checked at CloudFront and in the handler.',
+    });
+    new ssm.StringParameter(this, 'ApiUrlParam', {
+      parameterName: `/${config.project}/${label}/api-url`,
+      stringValue: api.apiEndpoint,
+    });
+    new CfnOutput(stack, 'ApiUrl', { value: api.apiEndpoint });
+
+    // --- money alarms (no actions yet: visible in the console / dashboard) ------
+    const metric = (name: string, stat = 'Maximum') =>
+      new cloudwatch.Metric({
+        namespace: 'Seatlock',
+        metricName: name,
+        dimensionsMap: { Region: stack.region },
+        statistic: stat,
+        period: Duration.hours(1),
+      });
+    for (const [name, desc] of [
+      ['ReconOrphans', 'G4: captured payments with neither a ticket nor a refund'],
+      ['ReconDoubleCharges', 'G3: an order kept more than one capture'],
+      ['SweepErrors', 'Sweeper could not settle/release some holds (watermark held back)'],
+      ['WebhooksUnmatched', 'Gateway reported a payment for an unknown order'],
+    ] as const) {
+      new cloudwatch.Alarm(this, `${name}Alarm`, {
+        alarmName: `seatlock-${label}-${name}`,
+        alarmDescription: desc,
+        metric: metric(name),
+        threshold: 0,
+        comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_THRESHOLD,
+        evaluationPeriods: 1,
+        treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+      });
+    }
+    new cloudwatch.Alarm(this, 'RefundWorkflowFailedAlarm', {
+      alarmName: `seatlock-${label}-refund-workflow-failed`,
+      alarmDescription: 'A refund workflow failed or timed out: money may be stuck',
+      metric: refundMachine.metricFailed({ period: Duration.minutes(5) }),
+      threshold: 0,
+      comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_THRESHOLD,
+      evaluationPeriods: 1,
+      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+    });
   }
 }

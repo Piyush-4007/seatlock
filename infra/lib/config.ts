@@ -12,6 +12,12 @@ export const config = {
   /** Regions running the booking service. Sprint 1: Mumbai only; Sprint 4 adds Hyderabad. */
   bookingRegions: ['ap-south-1'] as readonly string[],
   tableName: 'seatlock',
+  secrets: {
+    /** Root secret of the mock gateway (API key + webhook secret are derived). */
+    gateway: 'seatlock/mockgw',
+    /** Root secret for signing tickets (QR payloads). */
+    tickets: 'seatlock/tickets',
+  },
   holdTtlSeconds: 300,
   /** Per-region API stage throttle until admission tokens exist (Sprint 3). */
   apiThrottle: { rateLimit: 50, burstLimit: 100 },

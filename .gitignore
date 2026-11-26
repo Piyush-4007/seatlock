@@ -11,3 +11,4 @@ cdk.out/
 # load-test histories and chaos outputs live in S3, never in git
 loadtest/results/
 chaos/results/
+fault-run-results/

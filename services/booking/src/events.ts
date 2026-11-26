@@ -17,6 +17,8 @@ export interface CreateEventInput {
    */
   ownerFor: (index: number) => string;
   saleOpenAt?: number;
+  /** Price per seat / GA place, in paise. Default ₹1,000. */
+  pricePaise?: number;
 }
 
 export interface EventLayout {
@@ -42,6 +44,7 @@ export function planEvent(input: CreateEventInput): {
       name: input.name,
       mode: input.mode,
       capacity: input.capacity,
+      price_paise: input.pricePaise ?? 100_000,
       block_size: input.blockSize,
       shards: input.shards,
       sale_open_at: input.saleOpenAt ?? now,

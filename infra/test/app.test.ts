@@ -99,16 +99,52 @@ describe('regional stacks', () => {
     }
   });
 
-  it('Sprint 1: booking runs in Mumbai only', () => {
+  it('booking (API, worker, refund task, sweeper, reconciler) runs in Mumbai only', () => {
     const { regional } = build();
     const [mum, hyd] = regional.map((s) => Template.fromStack(s));
-    mum!.resourceCountIs('AWS::Lambda::Function', 2);
+    mum!.resourceCountIs('AWS::Lambda::Function', 5);
     mum!.resourceCountIs('AWS::ApiGatewayV2::Api', 1);
-    mum!.resourceCountIs('AWS::Scheduler::Schedule', 1);
+    mum!.resourceCountIs('AWS::Scheduler::Schedule', 2);
+    mum!.resourceCountIs('AWS::StepFunctions::StateMachine', 1);
     hyd!.resourceCountIs('AWS::Lambda::Function', 0);
   });
 
-  it('Lambdas are Node 24 on ARM64 with X-Ray tracing', () => {
+  it('refund workflow is a Standard state machine with full logging and tracing', () => {
+    const mum = Template.fromStack(build().regional[0]!);
+    mum.hasResourceProperties('AWS::StepFunctions::StateMachine', {
+      StateMachineType: 'STANDARD',
+      TracingConfiguration: { Enabled: true },
+      LoggingConfiguration: Match.objectLike({ Level: 'ALL' }),
+    });
+  });
+
+  it('webhook intake queue is encrypted, TLS-only, with a DLQ', () => {
+    const mum = Template.fromStack(build().regional[0]!);
+    mum.hasResourceProperties('AWS::SQS::Queue', {
+      QueueName: 'seatlock-mum-webhooks',
+      SqsManagedSseEnabled: true,
+      RedrivePolicy: Match.objectLike({ maxReceiveCount: 5 }),
+    });
+    mum.hasResourceProperties('AWS::SQS::QueuePolicy', {
+      PolicyDocument: {
+        Statement: Match.arrayWith([
+          Match.objectLike({
+            Effect: 'Deny',
+            Condition: { Bool: { 'aws:SecureTransport': 'false' } },
+          }),
+        ]),
+      },
+    });
+  });
+
+  it('alarms exist for every money invariant', () => {
+    const mum = Template.fromStack(build().regional[0]!);
+    for (const n of ['ReconOrphans', 'ReconDoubleCharges', 'SweepErrors', 'WebhooksUnmatched']) {
+      mum.hasResourceProperties('AWS::CloudWatch::Alarm', { AlarmName: `seatlock-mum-${n}` });
+    }
+  });
+
+  it('all Lambdas are Node 24 on ARM64 with X-Ray tracing', () => {
     const mum = Template.fromStack(build().regional[0]!);
     mum.allResourcesProperties('AWS::Lambda::Function', {
       Runtime: 'nodejs24.x',
@@ -157,9 +193,9 @@ describe('regional stacks', () => {
 describe('cdk-nag (AwsSolutions)', () => {
   it('reports no unsuppressed errors on any stack', () => {
     const app = newApp();
-    const { bootstrap, data, regional } = buildApp(app, { version: 'test', nag: false });
+    const { bootstrap, data, gateway, regional } = buildApp(app, { version: 'test', nag: false });
     Aspects.of(app).add(new AwsSolutionsChecks());
-    for (const stack of [bootstrap, data, ...regional]) {
+    for (const stack of [bootstrap, data, gateway, ...regional]) {
       const errors = Annotations.fromStack(stack).findError(
         '*',
         Match.stringLikeRegexp('AwsSolutions-.*'),

@@ -1,5 +1,7 @@
 import { RemovalPolicy, Stack, type StackProps } from 'aws-cdk-lib';
 import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
+import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
+import { NagSuppressions } from 'cdk-nag';
 import type { Construct } from 'constructs';
 import { config } from '../config.js';
 
@@ -34,5 +36,21 @@ export class DataStack extends Stack {
       ],
       // Sprint 4: replicas: [{ region: 'ap-south-2' }]
     });
+
+    // Ticket signing root key. Retained: issued tickets must stay verifiable.
+    // Sprint 4: replicate to Hyderabad so either region can issue/verify.
+    const tickets = new secretsmanager.Secret(this, 'TicketSecret', {
+      secretName: config.secrets.tickets,
+      description: 'Root key for signing Seatlock tickets (QR payloads)',
+      generateSecretString: { passwordLength: 48, excludePunctuation: true },
+      removalPolicy: RemovalPolicy.RETAIN,
+    });
+    NagSuppressions.addResourceSuppressions(tickets, [
+      {
+        id: 'AwsSolutions-SMG4',
+        reason:
+          'Rotating a ticket-signing key needs key versioning in the verifier (kid); out of scope for the experiment.',
+      },
+    ]);
   }
 }

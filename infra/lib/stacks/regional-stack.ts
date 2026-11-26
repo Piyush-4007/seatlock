@@ -9,6 +9,8 @@ export interface RegionalStackProps extends StackProps {
   readonly version: string;
   /** Deploy the booking API + sweeper in this region. */
   readonly booking: boolean;
+  /** SSM parameter with the payment gateway URL (required when booking is on). */
+  readonly gatewayUrlParam?: string;
 }
 
 /**
@@ -32,6 +34,7 @@ export class RegionalStack extends Stack {
         version: props.version,
         holdTtlSeconds: config.holdTtlSeconds,
         throttle: config.apiThrottle,
+        gatewayUrlParam: props.gatewayUrlParam ?? '/seatlock/mockgw/api-url',
       });
     }
   }

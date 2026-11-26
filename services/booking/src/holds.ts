@@ -37,6 +37,11 @@ export interface BookingDeps {
   now: () => number;
   holdTtlMs: number;
   random?: () => number;
+  /**
+   * Runs before a HELD hold is released (Sprint 2: settle its order with the gateway).
+   * Return false to keep the hold (e.g. it was just paid and is now SOLD).
+   */
+  beforeRelease?: (hold: Hold) => Promise<boolean>;
 }
 
 export interface SeatRef {
@@ -60,6 +65,8 @@ export interface Hold {
   expiresAt: number;
   releasedReason?: ReleaseReason;
   releasedAt?: number;
+  /** Set once an order is created for this hold (Sprint 2). */
+  orderId?: string;
 }
 
 /** Hold id derived from (buyer, idempotency key): a duplicate request can't create a second hold. */
@@ -155,6 +162,7 @@ function toHold(item: Record<string, unknown>): Hold {
     expiresAt: item.expires_at as number,
     ...(item.released_reason ? { releasedReason: item.released_reason as ReleaseReason } : {}),
     ...(item.released_at ? { releasedAt: item.released_at as number } : {}),
+    ...(item.order_id ? { orderId: item.order_id as string } : {}),
   };
 }
 
@@ -428,6 +436,10 @@ export async function releaseHold(
   if (hold.status !== 'HELD') return { ...hold, changed: false };
   const now = d.now();
   if (opts.onlyIfExpired && hold.expiresAt > now) return { ...hold, changed: false };
+  if (d.beforeRelease && !(await d.beforeRelease(hold))) {
+    const cur = await getHold(d, holdId);
+    return { ...(cur ?? hold), changed: false };
+  }
 
   const items: TxItem[] = [
     {

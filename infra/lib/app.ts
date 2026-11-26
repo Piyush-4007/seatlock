@@ -3,6 +3,7 @@ import { AwsSolutionsChecks } from 'cdk-nag';
 import { config, regionLabel } from './config.js';
 import { BootstrapStack } from './stacks/bootstrap-stack.js';
 import { DataStack } from './stacks/data-stack.js';
+import { MockGatewayStack } from './stacks/mock-gateway-stack.js';
 import { RegionalStack } from './stacks/regional-stack.js';
 
 export interface BuildOptions {
@@ -27,14 +28,21 @@ export function buildApp(app: App, opts: BuildOptions = {}) {
     description: 'Seatlock: DynamoDB global table (retained, deletion-protected)',
   });
 
+  const gateway = new MockGatewayStack(app, 'Seatlock-MockGateway', {
+    env: { account: config.account, region: config.primaryRegion },
+    description: 'Seatlock: mock payment gateway with fault injection (no real money)',
+  });
+
   const regional = config.sellingRegions.map((region) => {
     const stack = new RegionalStack(app, `Seatlock-Regional-${regionLabel(region)}`, {
       env: { account: config.account, region },
       description: `Seatlock regional stack (${region})`,
       version,
       booking: config.bookingRegions.includes(region),
+      gatewayUrlParam: gateway.apiUrlParam,
     });
     stack.addDependency(data);
+    if (config.bookingRegions.includes(region)) stack.addDependency(gateway);
     return stack;
   });
 
@@ -42,5 +50,5 @@ export function buildApp(app: App, opts: BuildOptions = {}) {
     Aspects.of(app).add(new AwsSolutionsChecks({ verbose: true }));
   }
 
-  return { bootstrap, data, regional };
+  return { bootstrap, data, gateway, regional };
 }
