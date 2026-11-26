@@ -1,0 +1,13 @@
+# Architecture decision records
+
+Each ADR states the decision, the alternatives it beat, and what would make us revisit it. Format: context → decision → alternatives → consequences.
+
+| #                                           | Decision                                                                  | Status   |
+| ------------------------------------------- | ------------------------------------------------------------------------- | -------- |
+| [0001](0001-compute-lambda.md)              | Compute: AWS Lambda (ARM64), no always-on servers                         | Accepted |
+| [0002](0002-data-dynamodb-mrec-escrow.md)   | Data: DynamoDB global table (MREC) + seat escrow, not MRSC / DSQL / RDS   | Accepted |
+| [0003](0003-iac-cdk-typescript.md)          | IaC: AWS CDK in TypeScript                                                | Accepted |
+| [0004](0004-saga-dynamodb-state-machine.md) | Booking saga on a DynamoDB state machine; Step Functions only for refunds | Accepted |
+| [0005](0005-region-pair.md)                 | Regions: Mumbai + Hyderabad; Singapore only for the MRSC baseline         | Accepted |
+| [0006](0006-seat-model.md)                  | Seat model: epoch-keyed per-seat items in blocks; sharded counters for GA | Accepted |
+| [0007](0007-account-and-deploy-identity.md) | Dedicated AWS member account; GitHub OIDC deploys, no access keys         | Accepted |

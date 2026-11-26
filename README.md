@@ -22,6 +22,11 @@ Selling the same 10,000 seats from two AWS regions at once (Mumbai `ap-south-1` 
 | G8  | Idle cost ≈ $0; cost per 1M bookings published                       |
 | G9  | No stranded seats: no seat unsold while a buyer anywhere is waiting  |
 
+## Design
+
+- [Design doc](docs/design.md): guarantees, data model, the escrow protocol, failure table
+- [Architecture decision records](docs/adr/README.md): why each AWS service, and what it beat
+
 ## Stack
 
 TypeScript · AWS CDK · Lambda · API Gateway (HTTP) · DynamoDB global tables · SQS · EventBridge Scheduler · Step Functions · CloudFront · Route 53 · CloudWatch / X-Ray · GitHub Actions with OIDC (no access keys)
