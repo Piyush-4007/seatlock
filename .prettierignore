@@ -2,3 +2,5 @@ node_modules
 cdk.out
 pnpm-lock.yaml
 coverage
+loadtest/results
+services/booking/fault-run-results
