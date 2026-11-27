@@ -193,14 +193,26 @@ describe('regional stacks', () => {
 describe('cdk-nag (AwsSolutions)', () => {
   it('reports no unsuppressed errors on any stack', () => {
     const app = newApp();
-    const { bootstrap, data, gateway, regional } = buildApp(app, { version: 'test', nag: false });
+    const { bootstrap, data, gateway, regional, edge, loadRunners } = buildApp(app, {
+      version: 'test',
+      nag: false,
+    });
     Aspects.of(app).add(new AwsSolutionsChecks());
-    for (const stack of [bootstrap, data, gateway, ...regional]) {
+    for (const stack of [bootstrap, data, gateway, ...regional, edge, loadRunners]) {
       const errors = Annotations.fromStack(stack).findError(
         '*',
         Match.stringLikeRegexp('AwsSolutions-.*'),
       );
       expect(errors.map((e) => `${e.id}: ${String(e.entry.data)}`)).toEqual([]);
     }
+  });
+});
+
+describe('synth needs no AWS credentials', () => {
+  it('no stack depends on a context lookup (AZs, VPCs, AMIs...)', () => {
+    const app = newApp();
+    buildApp(app, { version: 'test', nag: false });
+    const missing = app.synth().manifest.missing ?? [];
+    expect(missing.map((m) => m.key)).toEqual([]);
   });
 });

@@ -18,6 +18,11 @@ export interface LoadRunnerStackProps extends StackProps {
  * stack can't keep billing. Destroy the stack at the end of every session.
  */
 export class LoadRunnerStack extends Stack {
+  /** Fixed AZs: synth must never need an AWS lookup (CI synthesizes without credentials). */
+  override get availabilityZones(): string[] {
+    return ['ap-south-1a', 'ap-south-1b', 'ap-south-1c'];
+  }
+
   constructor(scope: Construct, id: string, props: LoadRunnerStackProps) {
     super(scope, id, props);
 
@@ -106,6 +111,11 @@ export class LoadRunnerStack extends Stack {
         id: 'AwsSolutions-VPC7',
         reason:
           'Short-lived test VPC with no inbound access; flow logs would cost more than the test.',
+      },
+      {
+        id: 'AwsSolutions-EC26',
+        reason:
+          'Root volume is encrypted via the launch template block device mapping (encrypted: true); nag only inspects the instance resource.',
       },
       { id: 'AwsSolutions-EC28', reason: 'Instances live < 2 h; basic monitoring is enough.' },
       {
