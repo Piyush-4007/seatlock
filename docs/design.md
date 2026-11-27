@@ -110,11 +110,15 @@ A recovered region starts as a non-owner, reads current ownership, and only writ
 | Replication lag p99 well below the takeover margin                                              | CloudWatch `ReplicationLatency` under load                                                          |
 | The peer-replica read in §5.6 sees a write only after it is durable there                       | DynamoDB semantics; validated by the history checker                                                |
 
-### 5.10 OPEN (to close with the fast-check model in S1/S4)
+### 5.10 As built in Sprint 4 (supersedes parts of 5.4–5.6)
 
-1. Ownership items are epoch-keyed, but a transfer (written by the old owner) and a takeover (written by the survivor) could both create epoch n+1 for the same block during a partition. Both name the same new owner, but the model must show this is harmless, or the takeover must use n+2.
-2. Lazy copy-forward reads an epoch-n item that might still be changed by a late write (§5.7). The model must show such a change can only affect unconfirmed orders.
-3. GA counter shards across a takeover: the remaining count in epoch n may be stale. Proposal: the survivor recomputes from SOLD/HELD records before selling GA stock.
+- **Leases live at a witness** in a third region (Singapore), not in the regional tables: renew with a conditional write every 4 s, publish `FENCE#<region>`, check it in every seat-writing transaction. Takeover is a compare-and-set on the peer's unchanged `rvn` after 15 s + 5 s (ADR-0010).
+- **Replicate-before-confirm also checks the peer's view of block ownership**: the peer must still name this region as owner at the sale's epoch, else refund.
+- **Degraded confirm** requires holding the peer's slot _and_ my own, a valid fence, and local block ownership at the sale's epoch.
+- **Forwarding**: holds go to the block owner; hold/order calls run in the hold's region (one hop). Queue shards are disjoint per region.
+- **Protocol model** (`services/booking/test/escrow.model.test.ts`) checks all of this under crashes, partitions and ±30 s clock skew; it found two bugs in v1 and showed each mechanism is necessary (ADR-0010).
+
+Still open: handing a slot back to a recovered region (operator step, Sprint 5); GA shard adoption on takeover; one-hold-per-admission is per region.
 
 ## 6. Booking flow and order state machine
 
