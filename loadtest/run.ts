@@ -26,12 +26,18 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { spawnSync } from 'node:child_process';
+import { UpdateCommand } from '@aws-sdk/lib-dynamodb';
+import { makeDocClient } from '@seatlock/shared/ddb';
+import { META, eventPk } from '@seatlock/shared/keys';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const { values: v } = parseArgs({
   options: {
     label: { type: 'string', default: 'spike' },
     event: { type: 'string' },
+    'join-event': { type: 'string' },
+    /** Set the buyer event's sale to open N seconds after k6 starts (real on-sale moment). */
+    'open-sale': { type: 'string' },
     blocks: { type: 'string', default: '200' },
     'block-size': { type: 'string', default: '50' },
     'join-rate': { type: 'string', default: '0' },
@@ -99,6 +105,20 @@ await s3.send(
   }),
 );
 
+// 2b. the on-sale moment: admission starts N s after k6 starts
+if (v['open-sale'] !== undefined) {
+  const openAt = Date.now() + 20_000 + Number(v['open-sale']) * 1000; // ~20 s for SSM to start k6
+  await makeDocClient({ region }).send(
+    new UpdateCommand({
+      TableName: 'seatlock',
+      Key: { pk: eventPk(v.event!), sk: META },
+      UpdateExpression: 'SET sale_open_at = :t',
+      ExpressionAttributeValues: { ':t': openAt },
+    }),
+  );
+  log('sale opens at', { openAt: new Date(openAt).toISOString() });
+}
+
 // 3. run k6 on every runner (same command, per-runner share of the rate)
 const share = (rate: string) => String(Math.max(0, Math.round(Number(rate) / ids.length)));
 const send = await ssm.send(
@@ -118,7 +138,7 @@ const send = await ssm.send(
         'IID=$(cat /var/lib/cloud/data/instance-id)',
         [
           'k6 run --quiet --no-color --log-format raw --console-output /tmp/k6/ops.jsonl',
-          `-e BASE=${v.base} -e GW=${v.gw} -e EVENT=${v.event}`,
+          `-e BASE=${v.base} -e GW=${v.gw} -e EVENT=${v.event} -e JOIN_EVENT=${v['join-event'] ?? v.event}`,
           `-e BLOCKS=${v.blocks} -e BLOCK_SIZE=${v['block-size']}`,
           `-e JOIN_RATE=${share(v['join-rate']!)} -e BUYER_RATE=${share(v['buyer-rate']!)}`,
           `-e RAMP=${v.ramp} -e HOLD_FOR=${v['hold-for']} -e RUNNER=$IID`,
@@ -170,11 +190,17 @@ log('downloaded', { dir: outDir, files: listed.KeyCount });
 
 // 6. check
 const check = spawnSync(
-  'npx',
-  ['tsx', path.join(here, 'check.ts'), '--dir', outDir, '--event', v.event!, '--region', region],
-  {
-    stdio: 'inherit',
-    shell: true,
-  },
+  process.execPath,
+  [
+    path.join(here, 'node_modules', 'tsx', 'dist', 'cli.mjs'),
+    path.join(here, 'check.ts'),
+    '--dir',
+    outDir,
+    '--event',
+    v.event!,
+    '--region',
+    region,
+  ],
+  { stdio: 'inherit' }, // no shell: paths with spaces are passed as-is
 );
 process.exit(check.status ?? 1);

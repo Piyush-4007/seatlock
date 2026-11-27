@@ -11,6 +11,8 @@ const E = __ENV;
 const BASE = E.BASE; // https://<cloudfront>/api
 const GW = E.GW; // mock gateway (buyers pay there directly, like a checkout page)
 const EVENT = E.EVENT;
+// Pure joiners flood a separate event's queue, so they don't push real buyers back in line.
+const JOIN_EVENT = E.JOIN_EVENT || E.EVENT;
 const BLOCKS = Number(E.BLOCKS);
 const BLOCK_SIZE = Number(E.BLOCK_SIZE);
 const RUNNER = E.RUNNER || 'r0';
@@ -41,6 +43,8 @@ if (BUYER_RATE > 0) {
   scenarios.buyers = {
     executor: 'ramping-arrival-rate',
     exec: 'buyer',
+    // Journeys include queue waiting and ticket polling; never cut them off mid-way.
+    gracefulStop: '300s',
     startRate: 0,
     timeUnit: '1s',
     preAllocatedVUs: 500,
@@ -103,7 +107,7 @@ function withRetry(fn, tries) {
 export function joiner() {
   const r = withRetry(
     () =>
-      http.post(`${BASE}/queue/join`, JSON.stringify({ eventId: EVENT }), {
+      http.post(`${BASE}/queue/join`, JSON.stringify({ eventId: JOIN_EVENT }), {
         headers: J,
         tags: { op: 'join' },
       }),

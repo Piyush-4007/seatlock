@@ -82,7 +82,7 @@ export class LoadRunnerStack extends Stack {
       },
       instanceInitiatedShutdownBehavior: ec2.InstanceInitiatedShutdownBehavior.TERMINATE,
       requireImdsv2: true,
-      associatePublicIpAddress: true,
+      // Public IP comes from the public subnet's map-on-launch; a NIC here would conflict with subnetId.
       blockDevices: [
         {
           deviceName: '/dev/xvda',

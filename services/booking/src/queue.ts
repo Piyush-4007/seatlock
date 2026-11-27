@@ -37,7 +37,12 @@ export interface QueueDeps extends BookingDeps {
   admissionKey: () => Promise<string>;
 }
 
-const queuePk = (eventId: string) => `QUEUE#${assertId('event', eventId)}`;
+/**
+ * The shard is part of the PARTITION key. (Sort-key shards under one partition key share
+ * that partition's ~1,000 writes/s, which load test B measured: no relief at all.)
+ */
+const queuePk = (eventId: string, shard: number) =>
+  `QUEUE#${assertId('event', eventId)}#S${String(shard).padStart(3, '0')}`;
 
 const configCache = new Map<string, { cfg: QueueConfig; at: number }>();
 
@@ -77,7 +82,7 @@ export async function joinQueue(d: QueueDeps, eventId: string): Promise<JoinResu
   const r = await d.ddb.send(
     new UpdateCommand({
       TableName: d.table,
-      Key: { pk: queuePk(eventId), sk: `SHARD#${String(shard).padStart(3, '0')}` },
+      Key: { pk: queuePk(eventId, shard), sk: 'SEQ' },
       UpdateExpression: 'ADD seq :one',
       ExpressionAttributeValues: { ':one': 1 },
       ReturnValues: 'UPDATED_NEW',

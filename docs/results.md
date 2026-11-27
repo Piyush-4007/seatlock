@@ -52,4 +52,56 @@ Reproduce: `mock-gateway/scripts/faults.ts --preset chaos`, then `services/booki
 | Gateway semantics (capture once under 5 concurrent pays, cancel vs pay, idempotent refunds, fault switches, signature tamper/replay)                                                              | 8                             | ✅                                            |
 | Saga integration (duplicates, reordering, lost webhook → sweeper, abandoned checkout, capture after release → refund, reconciler)                                                                 | 9                             | ✅                                            |
 
-Not yet measured: throughput, latency percentiles, cost per booking (Sprint 3 load tests).
+## Sprint 3: waiting room + first spike tests (Mumbai, via CloudFront), 27–28 Nov 2026
+
+**Setup:** 3 × c7g.xlarge Spot k6 runners (k6 v2.4.0) in ap-south-1, all traffic through the CloudFront edge. Per run, two scenarios together:
+
+- **Join flood:** 0 → 2,000 queue joins/s in 10 s, held 30 s, on a separate "joiners" event (stresses the waiting-room counter).
+- **Buyers:** 0 → 300 journeys/s in 10 s, held 30 s, on a 10,000-seat event (200 blocks × 50). Journey: join → wait for admission (400/s, sale opens 5 s in) → event page → hold a random seat (up to 8 tries) → order → pay at the gateway → poll until the ticket.
+
+Session-only limits: API stage throttle 5,000 rps, 10 SQS pollers. Defaults are restored after the session. Reproduce: `loadtest/run.ts` (see header), checker `loadtest/check.ts`.
+
+### The bottleneck hunt
+
+| Run    | Queue counter                      | Tickets sold | Flood joins OK             | Peak joins/s | Peak holds/s | DynamoDB write throttles | G1 / G2 / DB |
+| ------ | ---------------------------------- | ------------ | -------------------------- | ------------ | ------------ | ------------------------ | ------------ |
+| **A2** | 1 item                             | 1,179        | 33,130 / 67,788 (49 %)     | 1,411        | 144          | 123,179                  | ✅ ✅ ✅     |
+| **B**  | 32 items, **sort-key** shards      | 2,564        | 30,459 / 67,863 (45 %)     | 1,465        | 165          | 137,073                  | ✅ ✅ ✅     |
+| **C**  | 32 items, **partition-key** shards | **5,135**    | **66,406 / 69,257 (96 %)** | **2,188**    | **489**      | 39,727                   | ✅ ✅ ✅     |
+
+**Bottleneck 1: hot key (A2).** One counter item takes every join. Its physical partition saturates (~1,000 writes/s), and **everything else stored on that partition is throttled with it**. Holds and orders, on completely different keys, failed with `ThrottlingException` (8,714 holds, 758 orders in Logs Insights). Slow, retrying Lambdas then **exhausted the account's entire 1,000-concurrency pool** (≈97,500 throttles in run A), which spilled 429/503s onto every route, the payment gateway included.
+
+**Bottleneck 2: my first fix was wrong (B).** The 32 shards were sort keys under one partition key, so they still shared one partition: no relief at all. Sharding must spread the **partition** key (`QUEUE#<event>#S007`).
+
+**Fix (C):** partition-key shards gave 4.4× the tickets and 96 % of the flood joins accepted.
+
+**Bottleneck 3: table warm throughput (C).** The peak minute consumed 269,683 write units (≈4,500/s), above the table's **4,000 WCU/s warm throughput** (what a young on-demand table absorbs instantly). Holds are write-heavy: a 4-item transaction at 2× per item plus the idempotency record is ~10 WCU per attempt, failed attempts included. **Next levers:** pre-warm the table (DynamoDB warm throughput) and cut write amplification (lighter idempotency record, avoid hold attempts on seats known taken).
+
+### Run C in detail
+
+| Metric                                                  | Value                                                               |
+| ------------------------------------------------------- | ------------------------------------------------------------------- |
+| Requests in 103 s                                       | 113,919                                                             |
+| Buyers who joined → admitted → held → paid → **ticket** | 6,587 → 6,587 → 5,262 → 5,135 → **5,135**                           |
+| Join p50 / p95 / p99 (flood)                            | 19 / 196 / 888 ms                                                   |
+| Queue-status p50 / p99                                  | 14 / 549 ms (signature check + arithmetic, no DB)                   |
+| Event page p50 / p99                                    | 1 / 4 ms (**CloudFront cache**)                                     |
+| Hold p50 / p95 / p99                                    | 83 / 1,204 / 1,496 ms                                               |
+| Pay p50 / p99                                           | 42 / 600 ms                                                         |
+| Queue wait p50 / p99                                    | 9.2 / 21.4 s (admission at 400/s by design)                         |
+| Time to ticket p50 / p95                                | 34.8 / 86.2 s (queue wait + payment webhook pipeline + 2 s polling) |
+| Fairness: Spearman(join time, position)                 | 0.982                                                               |
+| **G1** confirmed ≤ capacity                             | ✅ 5,135 ≤ 10,000                                                   |
+| **G2** no seat confirmed twice                          | ✅ 0 violations                                                     |
+| DB: every seat a client was told is SOLD                | ✅ 5,135 = 5,135, 0 ghost sales                                     |
+
+### Edge smoke test (12/12)
+
+Unadmitted and forged booking calls → **401 at the edge** (no Lambda invoked); non-`/api` paths → 404; event page served as `Hit from cloudfront` on repeat; one admission → exactly one hold (`ADMISSION_ALREADY_USED` on a second); full journey to a `CONFIRMED` ticket through CloudFront.
+
+### Honest caveats
+
+- The harness, not the system, capped buyers at ~6.5–7.5 k of the ~10.5 k planned: each runner's k6 VU limit (8,000) was hit because journeys last 30–90 s. Buyer counts above are what actually ran.
+- Not every buyer who got in also got a seat: random seat picks hit `SEAT_UNAVAILABLE` as inventory drained (2,652 in C). A seat map would help real buyers.
+- A first run (A) was cut short by k6's default 30 s `gracefulStop`; it is excluded. Its join-flood data matches A2.
+- Cost per booking: from Cost Explorer once the session's charges settle (≈24 h).
