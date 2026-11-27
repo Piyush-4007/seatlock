@@ -47,10 +47,13 @@ const { values: v } = parseArgs({
     region: { type: 'string', default: 'ap-south-1' },
     bucket: { type: 'string', default: 'seatlock-results-228873781549' },
     base: { type: 'string' },
+    /** Comma-separated bases (e.g. both regional APIs) instead of one --base. */
+    bases: { type: 'string' },
+    mode: { type: 'string', default: 'SEATED' },
     gw: { type: 'string' },
   },
 });
-if (!v.event || !v.base || !v.gw)
+if (!v.event || !(v.base || v.bases) || !v.gw)
   throw new Error('--event, --base (https://<cf>/api), --gw required');
 const region = v.region!;
 const bucket = v.bucket!;
@@ -138,7 +141,7 @@ const send = await ssm.send(
         'IID=$(cat /var/lib/cloud/data/instance-id)',
         [
           'k6 run --quiet --no-color --log-format raw --console-output /tmp/k6/ops.jsonl',
-          `-e BASE=${v.base} -e GW=${v.gw} -e EVENT=${v.event} -e JOIN_EVENT=${v['join-event'] ?? v.event}`,
+          `-e MODE=${v.mode} -e BASES=${v.bases ?? v.base} -e GW=${v.gw} -e EVENT=${v.event} -e JOIN_EVENT=${v['join-event'] ?? v.event}`,
           `-e BLOCKS=${v.blocks} -e BLOCK_SIZE=${v['block-size']}`,
           `-e JOIN_RATE=${share(v['join-rate']!)} -e BUYER_RATE=${share(v['buyer-rate']!)}`,
           `-e RAMP=${v.ramp} -e HOLD_FOR=${v['hold-for']} -e RUNNER=$IID`,

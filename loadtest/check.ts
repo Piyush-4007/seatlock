@@ -116,6 +116,7 @@ const finals = ops.filter((o) => o.op === 'final');
 const confirmed = finals.filter((o) => o.state === 'CONFIRMED');
 const seatToOrders = new Map<string, Set<string>>();
 for (const o of confirmed) {
+  if (o.seat === 'GA') continue; // general admission: no specific seat (G1 by count only)
   const set = seatToOrders.get(o.seat!) ?? new Set<string>();
   set.add(o.order!);
   seatToOrders.set(o.seat!, set);
@@ -152,7 +153,7 @@ for (let b = 1; b <= blocks; b++) {
     start = r.LastEvaluatedKey;
   } while (start);
 }
-const clientSeats = new Set(confirmed.map((o) => o.seat!));
+const clientSeats = new Set(confirmed.filter((o) => o.seat !== 'GA').map((o) => o.seat!));
 const soldNotTold = [...dbSoldSeats].filter((s) => !clientSeats.has(s)); // client gave up polling before CONFIRMED
 const toldNotSold = [...clientSeats].filter((s) => !dbSoldSeats.has(s)); // would be a real bug
 

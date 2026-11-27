@@ -25,6 +25,8 @@ export const config = {
     regionalApi: (label: string) => `api-${label}.seatlock.link`,
     /** Public CloudFront name. */
     public: 'tickets.seatlock.link',
+    /** Mock payment gateway (single region, like an external provider). */
+    gateway: 'gw.seatlock.link',
   },
   tableName: 'seatlock',
   secrets: {

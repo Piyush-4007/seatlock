@@ -1,5 +1,8 @@
 import { CfnOutput, Duration, RemovalPolicy, Stack, type StackProps } from 'aws-cdk-lib';
 import * as apigw from 'aws-cdk-lib/aws-apigatewayv2';
+import * as acm from 'aws-cdk-lib/aws-certificatemanager';
+import * as route53 from 'aws-cdk-lib/aws-route53';
+import * as r53targets from 'aws-cdk-lib/aws-route53-targets';
 import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
 import * as iam from 'aws-cdk-lib/aws-iam';
 import { SqsEventSource } from 'aws-cdk-lib/aws-lambda-event-sources';
@@ -132,6 +135,36 @@ export class MockGatewayStack extends Stack {
       parameterName: this.apiUrlParam,
       stringValue: api.apiEndpoint,
     });
-    new CfnOutput(this, 'GatewayUrl', { value: api.apiEndpoint });
+    // A stable public name (like a real provider's api.razorpay.com): both selling regions
+    // use the same constant URL, no cross-region parameter lookups.
+    const zone = route53.HostedZone.fromHostedZoneAttributes(this, 'Zone', {
+      hostedZoneId: config.domain.hostedZoneId,
+      zoneName: config.domain.zoneName,
+    });
+    const cert = new acm.Certificate(this, 'Cert', {
+      domainName: config.domain.gateway,
+      validation: acm.CertificateValidation.fromDns(zone),
+    });
+    const domain = new apigw.DomainName(this, 'Domain', {
+      domainName: config.domain.gateway,
+      certificate: cert,
+      securityPolicy: apigw.SecurityPolicy.TLS_1_2,
+    });
+    new apigw.ApiMapping(this, 'DomainMapping', {
+      api,
+      domainName: domain,
+      stage: api.node.findChild('PublicStage') as apigw.HttpStage,
+    });
+    new route53.ARecord(this, 'Record', {
+      zone,
+      recordName: config.domain.gateway,
+      target: route53.RecordTarget.fromAlias(
+        new r53targets.ApiGatewayv2DomainProperties(
+          domain.regionalDomainName,
+          domain.regionalHostedZoneId,
+        ),
+      ),
+    });
+    new CfnOutput(this, 'GatewayUrl', { value: `https://${config.domain.gateway}` });
   }
 }

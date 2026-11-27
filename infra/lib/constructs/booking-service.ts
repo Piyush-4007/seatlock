@@ -62,7 +62,7 @@ export class BookingService extends Construct {
       TABLE_NAME: config.tableName,
       HOLD_TTL_SECONDS: String(props.holdTtlSeconds),
       SEATLOCK_VERSION: props.version,
-      GATEWAY_URL: ssm.StringParameter.valueForStringParameter(this, props.gatewayUrlParam),
+      GATEWAY_URL: `https://${config.domain.gateway}`,
       GATEWAY_SECRET_ID: config.secrets.gateway,
       TICKET_SECRET_ID: config.secrets.tickets,
       // Escrow (docs/design.md §5)

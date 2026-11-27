@@ -8,7 +8,9 @@ import { sleep } from 'k6';
 import { Trend, Counter } from 'k6/metrics';
 
 const E = __ENV;
-const BASE = E.BASE; // https://<cloudfront>/api
+// One base URL, or several (comma-separated): each VU sticks to one, so a storm can
+// pin half the buyers to Mumbai and half to Hyderabad (they race for the same seats).
+const BASES = (E.BASES || E.BASE).split(',');
 const GW = E.GW; // mock gateway (buyers pay there directly, like a checkout page)
 const EVENT = E.EVENT;
 // Pure joiners flood a separate event's queue, so they don't push real buyers back in line.
@@ -16,6 +18,8 @@ const JOIN_EVENT = E.JOIN_EVENT || E.EVENT;
 const BLOCKS = Number(E.BLOCKS);
 const BLOCK_SIZE = Number(E.BLOCK_SIZE);
 const RUNNER = E.RUNNER || 'r0';
+// SEATED: pick specific seats; GA: ask for any 1 place (forwarded when the region's share is gone).
+const MODE = E.MODE || 'SEATED';
 const RAMP = E.RAMP || '10s';
 const HOLD_FOR = E.HOLD_FOR || '20s';
 const JOIN_RATE = Number(E.JOIN_RATE || 0);
@@ -63,6 +67,7 @@ export const options = {
 };
 
 const J = { 'content-type': 'application/json' };
+const base = () => BASES[__VU % BASES.length];
 
 function code(r) {
   try {
@@ -86,6 +91,8 @@ function rec(op, r, extra) {
           ms: Math.round(r.timings.duration),
           at: Date.now(),
           run: RUNNER,
+          rg: r.headers['X-Seatlock-Region'],
+          via: base(),
         },
         extra,
       ),
@@ -107,7 +114,7 @@ function withRetry(fn, tries) {
 export function joiner() {
   const r = withRetry(
     () =>
-      http.post(`${BASE}/queue/join`, JSON.stringify({ eventId: JOIN_EVENT }), {
+      http.post(`${base()}/queue/join`, JSON.stringify({ eventId: JOIN_EVENT }), {
         headers: J,
         tags: { op: 'join' },
       }),
@@ -120,7 +127,7 @@ export function buyer() {
   const t0 = Date.now();
   let r = withRetry(
     () =>
-      http.post(`${BASE}/queue/join`, JSON.stringify({ eventId: EVENT }), {
+      http.post(`${base()}/queue/join`, JSON.stringify({ eventId: EVENT }), {
         headers: J,
         tags: { op: 'join' },
       }),
@@ -136,7 +143,7 @@ export function buyer() {
   for (let i = 0; i < 240 && !token; i++) {
     r = withRetry(
       () =>
-        http.get(`${BASE}/queue/status`, {
+        http.get(`${base()}/queue/status`, {
           headers: { 'x-queue-ticket': ticket },
           tags: { op: 'status' },
         }),
@@ -149,34 +156,47 @@ export function buyer() {
   if (!token) return;
   const A = { 'content-type': 'application/json', 'x-admission-token': token };
 
-  rec('event', http.get(`${BASE}/events/${EVENT}`, { tags: { op: 'event' } }), { b: buyer });
+  rec('event', http.get(`${base()}/events/${EVENT}`, { tags: { op: 'event' } }), { b: buyer });
 
   let hold;
-  for (let a = 0; a < 8 && !hold; a++) {
-    const block = 'B' + String(1 + Math.floor(Math.random() * BLOCKS)).padStart(3, '0');
-    const seat = 'S' + String(1 + Math.floor(Math.random() * BLOCK_SIZE)).padStart(3, '0');
-    const idem = `${buyer}-h${a}`;
+  if (MODE === 'GA') {
     r = withRetry(
       () =>
-        http.post(
-          `${BASE}/holds`,
-          JSON.stringify({ eventId: EVENT, seats: [{ block: block, seat: seat }] }),
-          {
-            headers: Object.assign({ 'idempotency-key': idem }, A),
-            tags: { op: 'hold' },
-          },
-        ),
+        http.post(`${base()}/holds`, JSON.stringify({ eventId: EVENT, quantity: 1 }), {
+          headers: Object.assign({ 'idempotency-key': `${buyer}-ga` }, A),
+          tags: { op: 'hold' },
+        }),
       4,
     );
-    rec('hold', r, { b: buyer, seat: `${block}/${seat}`, attempt: a });
+    rec('hold', r, { b: buyer, seat: 'GA' });
     if (r.status === 201) hold = r.json();
-    else if (code(r) !== 'SEAT_UNAVAILABLE') break;
+  } else {
+    for (let a = 0; a < 8 && !hold; a++) {
+      const block = 'B' + String(1 + Math.floor(Math.random() * BLOCKS)).padStart(3, '0');
+      const seat = 'S' + String(1 + Math.floor(Math.random() * BLOCK_SIZE)).padStart(3, '0');
+      const idem = `${buyer}-h${a}`;
+      r = withRetry(
+        () =>
+          http.post(
+            `${base()}/holds`,
+            JSON.stringify({ eventId: EVENT, seats: [{ block: block, seat: seat }] }),
+            {
+              headers: Object.assign({ 'idempotency-key': idem }, A),
+              tags: { op: 'hold' },
+            },
+          ),
+        4,
+      );
+      rec('hold', r, { b: buyer, seat: `${block}/${seat}`, attempt: a });
+      if (r.status === 201) hold = r.json();
+      else if (code(r) !== 'SEAT_UNAVAILABLE') break;
+    }
   }
   if (!hold) return;
 
   r = withRetry(
     () =>
-      http.post(`${BASE}/orders`, JSON.stringify({ holdId: hold.holdId }), {
+      http.post(`${base()}/orders`, JSON.stringify({ holdId: hold.holdId }), {
         headers: A,
         tags: { op: 'order' },
       }),
@@ -203,7 +223,7 @@ export function buyer() {
   for (let i = 0; i < 90; i++) {
     sleep(2);
     r = withRetry(
-      () => http.get(`${BASE}/orders/${orderId}`, { headers: A, tags: { op: 'order_status' } }),
+      () => http.get(`${base()}/orders/${orderId}`, { headers: A, tags: { op: 'order_status' } }),
       3,
     );
     state = r.status === 200 ? r.json('state') : undefined;
@@ -213,7 +233,7 @@ export function buyer() {
     b: buyer,
     order: orderId,
     hold: hold.holdId,
-    seat: hold.seats[0].block + '/' + hold.seats[0].seat,
+    seat: MODE === 'GA' ? 'GA' : hold.seats[0].block + '/' + hold.seats[0].seat,
     state: state,
     ticketMs: Date.now() - t0,
   });
