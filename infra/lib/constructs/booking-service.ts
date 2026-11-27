@@ -13,7 +13,7 @@ import * as tasks from 'aws-cdk-lib/aws-stepfunctions-tasks';
 import * as ssm from 'aws-cdk-lib/aws-ssm';
 import { NagSuppressions } from 'cdk-nag';
 import { Construct } from 'constructs';
-import { config, regionLabel } from '../config.js';
+import { config, peerRegion, regionLabel } from '../config.js';
 import { throttledHttpApi } from './http-api.js';
 import { seatlockFunction, suppressSecretSuffix } from './node-fn.js';
 import { queueWithDlq } from './queues.js';
@@ -35,11 +35,16 @@ export interface BookingServiceProps {
  *  - least-privilege roles, alarms on the money invariants
  */
 export class BookingService extends Construct {
+  public readonly api: apigw.HttpApi;
+
   constructor(scope: Construct, id: string, props: BookingServiceProps) {
     super(scope, id);
     const stack = Stack.of(this);
     const label = regionLabel(stack.region);
     const tableArn = `arn:aws:dynamodb:${stack.region}:${stack.account}:table/${config.tableName}`;
+    const peer = peerRegion(stack.region);
+    const peerTableArn = `arn:aws:dynamodb:${peer}:${stack.account}:table/${config.tableName}`;
+    const witnessArn = `arn:aws:dynamodb:${config.witness.region}:${stack.account}:table/${config.witness.tableName}`;
     const gatewaySecret = secretsmanager.Secret.fromSecretNameV2(
       this,
       'GatewaySecret',
@@ -60,6 +65,12 @@ export class BookingService extends Construct {
       GATEWAY_URL: ssm.StringParameter.valueForStringParameter(this, props.gatewayUrlParam),
       GATEWAY_SECRET_ID: config.secrets.gateway,
       TICKET_SECRET_ID: config.secrets.tickets,
+      // Escrow (docs/design.md §5)
+      MULTI_REGION: 'true',
+      PEER_REGION: peer,
+      PEER_API_URL: `https://${config.domain.regionalApi(regionLabel(peer))}`,
+      WITNESS_REGION: config.witness.region,
+      WITNESS_TABLE: config.witness.tableName,
     };
     // Log-group construct ids of the Sprint 1 functions are kept so CloudFormation
     // updates them in place instead of re-creating (their names are fixed).
@@ -92,6 +103,24 @@ export class BookingService extends Construct {
       suppressSecretSuffix(f, [config.secrets.gateway, config.secrets.tickets]);
     };
     const RW = ['GetItem', 'PutItem', 'UpdateItem', 'ConditionCheckItem', 'Query'];
+    /** Slot checks (takeover state, degraded-confirm rule) read the witness. */
+    const witnessRead = (f: NodejsFunction) =>
+      f.addToRolePolicy(
+        new iam.PolicyStatement({
+          sid: 'WitnessRead',
+          actions: ['dynamodb:GetItem'],
+          resources: [witnessArn],
+        }),
+      );
+    /** Replicate-before-confirm reads the peer region's replica (design §5.6). */
+    const peerRead = (f: NodejsFunction) =>
+      f.addToRolePolicy(
+        new iam.PolicyStatement({
+          sid: 'PeerReplicaRead',
+          actions: ['dynamodb:GetItem', 'dynamodb:Query'],
+          resources: [peerTableArn],
+        }),
+      );
 
     // --- refund workflow ----------------------------------------------------
     const refundTaskFn = fn('RefundTaskFn', 'refund-task', 'refund-task', {
@@ -178,6 +207,8 @@ export class BookingService extends Construct {
     suppressSecretSuffix(apiFn, [config.secrets.admission]);
     webhookQueue.grantSendMessages(apiFn);
     startRefund(apiFn);
+    peerRead(apiFn);
+    witnessRead(apiFn);
 
     // --- webhook worker -------------------------------------------------------
     const workerFn = fn('WebhookWorkerFn', 'webhook-worker', 'webhook-worker', {
@@ -186,6 +217,8 @@ export class BookingService extends Construct {
     tableAccess(workerFn, RW);
     readSecrets(workerFn);
     startRefund(workerFn);
+    peerRead(workerFn);
+    witnessRead(workerFn);
     workerFn.addEventSource(
       new SqsEventSource(webhookQueue, {
         batchSize: 10,
@@ -206,10 +239,29 @@ export class BookingService extends Construct {
     );
     readSecrets(sweeperFn);
     startRefund(sweeperFn);
+    peerRead(sweeperFn);
+    witnessRead(sweeperFn);
     new scheduler.Schedule(this, 'SweepEveryMinute', {
       schedule: scheduler.ScheduleExpression.rate(Duration.minutes(1)),
       target: new targets.LambdaInvoke(sweeperFn, { retryAttempts: 0 }),
       description: 'Release expired seat holds after settling their orders (G5)',
+    });
+
+    // --- lease renewer / takeover watchdog (escrow, design §5.4) ------------------
+    // Runs every minute and loops for ~55 s while a sale is armed; exits at once otherwise.
+    const leaseFn = fn('LeaseFn', 'lease', 'lease', { timeout: Duration.seconds(70) });
+    tableAccess(leaseFn, RW);
+    leaseFn.addToRolePolicy(
+      new iam.PolicyStatement({
+        sid: 'WitnessLeases',
+        actions: ['dynamodb:GetItem', 'dynamodb:PutItem', 'dynamodb:UpdateItem'],
+        resources: [witnessArn],
+      }),
+    );
+    new scheduler.Schedule(this, 'LeaseEveryMinute', {
+      schedule: scheduler.ScheduleExpression.rate(Duration.minutes(1)),
+      target: new targets.LambdaInvoke(leaseFn, { retryAttempts: 0 }),
+      description: 'Renew this region lease at the witness; take over a dead peer (escrow)',
     });
 
     // --- reconciler -----------------------------------------------------------
@@ -234,6 +286,7 @@ export class BookingService extends Construct {
           { regex: '/^Resource::<BookingRefundTaskFn[A-Za-z0-9]+[.]Arn>:[*]$/g' },
           { regex: '/^Resource::<BookingSweeperFn[A-Za-z0-9]+[.]Arn>:[*]$/g' },
           { regex: '/^Resource::<BookingReconcilerFn[A-Za-z0-9]+[.]Arn>:[*]$/g' },
+          { regex: '/^Resource::<BookingLeaseFn[A-Za-z0-9]+[.]Arn>:[*]$/g' },
         ],
       },
     ]);
@@ -251,7 +304,7 @@ export class BookingService extends Construct {
     );
 
     // --- HTTP API -------------------------------------------------------------
-    const api = throttledHttpApi(this, 'Api', {
+    const api = (this.api = throttledHttpApi(this, 'Api', {
       apiName: `seatlock-${label}`,
       accessLogGroupName: `/seatlock/${label}/api-access`,
       accessLogGroupId: 'api-accessLogs',
@@ -271,7 +324,7 @@ export class BookingService extends Construct {
       ],
       authReason:
         'Throttled per stage. Webhooks are HMAC-verified in the handler. Sprint 3 adds signed admission tokens checked at CloudFront and in the handler.',
-    });
+    }));
     new ssm.StringParameter(this, 'ApiUrlParam', {
       parameterName: `/${config.project}/${label}/api-url`,
       stringValue: api.apiEndpoint,

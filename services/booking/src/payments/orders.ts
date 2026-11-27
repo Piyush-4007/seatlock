@@ -12,22 +12,37 @@
 import {
   GetCommand,
   PutCommand,
+  QueryCommand,
   TransactWriteCommand,
   UpdateCommand,
   type TransactWriteCommandInput,
 } from '@aws-sdk/lib-dynamodb';
-import { cancellationReasons, isConditionalCheckFailed } from '@seatlock/shared/ddb';
+import { cancellationReasons, isConditionalCheckFailed, type Doc } from '@seatlock/shared/ddb';
 import { AppError } from '@seatlock/shared/errors';
 import type { Intent, WebhookEvent } from '@seatlock/shared/gateway-types';
-import { META, eventPk, holdPk, seatPk, seatSk } from '@seatlock/shared/keys';
-import { getHold, type BookingDeps, type Hold } from '../holds.js';
+import { META, blockPrefix, epochOf, eventPk, holdPk, seatPk, seatSk } from '@seatlock/shared/keys';
+import {
+  currentBlock,
+  fenceCheck,
+  fenced,
+  getHold,
+  isNaiveEvent,
+  type BookingDeps,
+  type Hold,
+} from '../holds.js';
 import type { PaymentGateway } from './gateway-client.js';
 import { signTicket } from './tickets.js';
 
 type TxItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number];
 
 export type OrderState =
-  'PENDING_PAYMENT' | 'CONFIRMED' | 'EXPIRED' | 'REFUND_REQUESTED' | 'REFUNDED';
+  | 'PENDING_PAYMENT'
+  /** Escrow: SOLD written locally, waiting until the peer replica has it (design §5.6). */
+  | 'CONFIRMING'
+  | 'CONFIRMED'
+  | 'EXPIRED'
+  | 'REFUND_REQUESTED'
+  | 'REFUNDED';
 
 export interface Order {
   orderId: string;
@@ -64,6 +79,20 @@ export interface PaymentDeps extends BookingDeps {
   /** Base URL where the gateway should POST webhooks for this region. */
   webhookUrl: string;
   defaultPricePaise?: number;
+  /**
+   * Escrow (Sprint 4): the other selling region. Present => replicate-before-confirm:
+   * a buyer is told CONFIRMED only once the peer replica shows the sale.
+   */
+  peer?: {
+    region: string;
+    ddb: Doc;
+    /** True when this region has taken over the peer's slot (peer considered dead). */
+    heldByMe: () => Promise<boolean>;
+    /** True while this region still holds its OWN slot at the witness. */
+    ownSlotMine: () => Promise<boolean>;
+  };
+  /** How long to wait for replication before giving up for now (retried later). */
+  replicationWaitMs?: number;
 }
 
 export const orderIdFor = (holdId: string) => `O${holdId}`;
@@ -221,7 +250,11 @@ export async function onCaptured(
     console.error(JSON.stringify({ msg: 'UNMATCHED capture', orderId, intentId: intent.id }));
     return 'UNMATCHED'; // reconciler flags it
   }
-  if (order.state === 'CONFIRMED') {
+  if (order.state === 'CONFIRMING' && order.intentId === intent.id) {
+    await finishConfirm(d, order);
+    return 'CONFIRMED';
+  }
+  if (order.state === 'CONFIRMED' || order.state === 'CONFIRMING') {
     if (order.intentId === intent.id) return 'ALREADY_CONFIRMED';
     await requestRefund(d, order, intent.id, 'EXTRA_PAYMENT');
     return 'REFUNDING';
@@ -240,13 +273,21 @@ export async function onCaptured(
     if (hold && hold.status === 'HELD' && (await confirm(d, order, hold, intent.id)))
       return 'CONFIRMED';
     const again = await getOrder(d, orderId);
+    if (again?.state === 'CONFIRMING' && again.intentId === intent.id) {
+      await finishConfirm(d, again);
+      return 'CONFIRMED';
+    }
     if (again?.state === 'CONFIRMED' && again.intentId === intent.id) return 'ALREADY_CONFIRMED';
   }
   await requestRefund(d, order, intent.id, 'HOLD_NOT_AVAILABLE');
   return 'REFUNDING';
 }
 
-/** One transaction: order CONFIRMED, hold SOLD, seats SOLD, ticket issued. */
+/**
+ * One transaction: order CONFIRMED (or CONFIRMING under escrow), hold SOLD, seats SOLD,
+ * ticket issued. Under escrow it also checks this region's fence and that every seat's
+ * block is still ours at the hold's epoch; otherwise the payment is refunded.
+ */
 async function confirm(
   d: PaymentDeps,
   order: Order,
@@ -254,6 +295,14 @@ async function confirm(
   intentId: string,
 ): Promise<boolean> {
   const now = d.now();
+  const naive = await isNaiveEvent(d, hold.eventId);
+  const escrow = !!d.peer && !naive;
+  if (escrow) {
+    for (const s of hold.seats) {
+      const o = await currentBlock(d, hold.eventId, s.block);
+      if (o.owner !== d.region || o.superseded || o.epoch !== s.epoch) return false; // block moved: refund
+    }
+  }
   const ticket = signTicket(await d.ticketKey(), {
     orderId: order.orderId,
     eventId: order.eventId,
@@ -272,12 +321,12 @@ async function confirm(
         ConditionExpression: '#state = :p AND (attribute_not_exists(intent_id) OR intent_id = :i)',
         ExpressionAttributeNames: { '#state': 'state' },
         ExpressionAttributeValues: {
-          ':c': 'CONFIRMED',
+          ':c': escrow ? 'CONFIRMING' : 'CONFIRMED',
           ':p': 'PENDING_PAYMENT',
           ':i': intentId,
           ':now': now,
           ':t': ticket,
-          ':mode': 'SINGLE_REGION',
+          ':mode': naive ? 'NAIVE' : escrow ? 'PENDING_REPLICATION' : 'SINGLE_REGION',
         },
       },
     },
@@ -325,13 +374,152 @@ async function confirm(
         ConditionExpression: 'attribute_not_exists(pk)',
       },
     },
+    ...(escrow && d.fencing ? [fenceCheck(d)] : []),
   ];
   try {
     await d.ddb.send(new TransactWriteCommand({ TransactItems: items }));
-    return true;
   } catch (err) {
-    if (!cancellationReasons(err)) throw err;
+    const reasons = cancellationReasons(err);
+    if (!reasons) throw err;
+    if (escrow && d.fencing && reasons[items.length - 1] === 'ConditionalCheckFailed')
+      throw fenced();
     return false;
+  }
+  if (escrow) await finishConfirm(d, { ...order, intentId });
+  return true;
+}
+
+/**
+ * Replicate-before-confirm (design §5.6): the buyer is told CONFIRMED only after the
+ * peer region's replica shows the order and every seat SOLD to it. Then a survivor can
+ * never resell a seat whose sale a buyer was told about. If the peer is gone and this
+ * region already holds its slot, there is no second writer: confirm as DEGRADED.
+ * Otherwise throw a retryable error (the webhook is redelivered and we try again).
+ */
+export async function finishConfirm(d: PaymentDeps, order: Order): Promise<void> {
+  if (!d.peer) return;
+  const hold = await getHold(d, order.holdId);
+  if (!hold) throw new AppError(500, 'HOLD_MISSING', `hold ${order.holdId} missing`);
+  // Real elapsed time (not the business clock): this is a wait, not a business deadline.
+  const deadline = Date.now() + (d.replicationWaitMs ?? 8_000);
+  let mode: 'REPLICATED' | 'DEGRADED' | undefined;
+  for (;;) {
+    const view = await visibleAtPeer(d, order, hold);
+    if (view === 'VISIBLE') {
+      mode = 'REPLICATED';
+      break;
+    }
+    if (view === 'BLOCK_MOVED') {
+      // Taken over before the peer saw our sale: the survivor may have resold the seat.
+      // The buyer was never told; refund (G4) instead of confirming.
+      await requestRefund(d, order, order.intentId!, 'TAKEN_OVER_BEFORE_REPLICATION');
+      return;
+    }
+    if (Date.now() >= deadline) {
+      if (await degradedAllowed(d, hold)) mode = 'DEGRADED';
+      break;
+    }
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  if (!mode) {
+    throw new AppError(
+      503,
+      'CONFIRM_PENDING_REPLICATION',
+      'Waiting for the other region to see the sale',
+      undefined,
+      true,
+    );
+  }
+  await d.ddb
+    .send(
+      new UpdateCommand({
+        TableName: d.table,
+        Key: { pk: orderPk(order.orderId), sk: META },
+        UpdateExpression: 'SET #state = :c, confirmed_mode = :m, replicated_at = :now',
+        ConditionExpression: '#state = :ing',
+        ExpressionAttributeNames: { '#state': 'state' },
+        ExpressionAttributeValues: {
+          ':c': 'CONFIRMED',
+          ':ing': 'CONFIRMING',
+          ':m': mode,
+          ':now': d.now(),
+        },
+      }),
+    )
+    .catch((err: unknown) => {
+      if (!isConditionalCheckFailed(err)) throw err; // already CONFIRMED by a concurrent retry
+    });
+}
+
+type PeerView = 'VISIBLE' | 'NOT_YET' | 'BLOCK_MOVED';
+
+/**
+ * Does the peer replica show this sale, AND does the peer still see this region as the
+ * owner of every block at the hold's epoch? If a takeover already happened (newer epoch),
+ * the survivor may have resold the seat from a copy that lacked our write: never confirm.
+ */
+/**
+ * Confirming without the peer (model-checked rule, test/escrow.model.test.ts): the peer is
+ * dead to me (I hold its slot), I still hold MY slot, my fence is valid, and my own view
+ * still has me owning every block at the hold's epoch. Holding the peer's slot alone is
+ * not enough: the model found a double-failure sequence where that confirms a stale sale.
+ */
+async function degradedAllowed(d: PaymentDeps, hold: Hold): Promise<boolean> {
+  const peer = d.peer!;
+  if (!(await peer.heldByMe()) || !(await peer.ownSlotMine())) return false;
+  const fence = await d.ddb.send(
+    new GetCommand({
+      TableName: d.table,
+      Key: { pk: `FENCE#${d.region}`, sk: META },
+      ConsistentRead: true,
+    }),
+  );
+  if (
+    !((fence.Item?.valid_until as number | undefined) ?? 0) ||
+    (fence.Item!.valid_until as number) <= d.now()
+  )
+    return false;
+  for (const s of hold.seats) {
+    const o = await currentBlock(d, hold.eventId, s.block);
+    if (o.owner !== d.region || o.superseded || o.epoch !== s.epoch) return false;
+  }
+  return true;
+}
+
+async function visibleAtPeer(d: PaymentDeps, order: Order, hold: Hold): Promise<PeerView> {
+  const peer = d.peer!;
+  try {
+    for (const blk of [...new Set(hold.seats.map((s) => s.block))]) {
+      const r = await peer.ddb.send(
+        new QueryCommand({
+          TableName: d.table,
+          KeyConditionExpression: 'pk = :pk AND begins_with(sk, :p)',
+          ExpressionAttributeValues: { ':pk': eventPk(hold.eventId), ':p': blockPrefix(blk) },
+          ScanIndexForward: false,
+          Limit: 1,
+        }),
+      );
+      const it = r.Items?.[0];
+      const epoch = hold.seats.find((s) => s.block === blk)!.epoch;
+      if (it && (epochOf(it.sk as string) > epoch || it.owner_region !== d.region))
+        return 'BLOCK_MOVED';
+    }
+    const o = await peer.ddb.send(
+      new GetCommand({ TableName: d.table, Key: { pk: orderPk(order.orderId), sk: META } }),
+    );
+    if (!o.Item || !['CONFIRMING', 'CONFIRMED'].includes(o.Item.state as string)) return 'NOT_YET';
+    for (const s of hold.seats) {
+      const r = await peer.ddb.send(
+        new GetCommand({
+          TableName: d.table,
+          Key: { pk: seatPk(hold.eventId, s.block), sk: seatSk(s.seat, s.epoch) },
+        }),
+      );
+      if (r.Item?.status !== 'SOLD' || r.Item.order_id !== order.orderId) return 'NOT_YET';
+    }
+    return 'VISIBLE';
+  } catch {
+    return 'NOT_YET'; // peer unreachable
   }
 }
 
@@ -351,10 +539,11 @@ export async function requestRefund(
           Key: { pk: orderPk(order.orderId), sk: META },
           UpdateExpression:
             'SET #state = :rr, refund_intent_id = :i, refund_reason = :r, refund_requested_at = :now',
-          ConditionExpression: '#state IN (:p, :e)',
+          ConditionExpression: '#state IN (:p, :e, :ing)',
           ExpressionAttributeNames: { '#state': 'state' },
           ExpressionAttributeValues: {
             ':rr': 'REFUND_REQUESTED',
+            ':ing': 'CONFIRMING',
             ':p': 'PENDING_PAYMENT',
             ':e': 'EXPIRED',
             ':i': intentId,

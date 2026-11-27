@@ -3,10 +3,12 @@ import { AwsSolutionsChecks } from 'cdk-nag';
 import { config, regionLabel } from './config.js';
 import { BootstrapStack } from './stacks/bootstrap-stack.js';
 import { DataStack } from './stacks/data-stack.js';
+import { EdgeCertStack } from './stacks/edge-cert-stack.js';
 import { EdgeStack } from './stacks/edge-stack.js';
 import { LoadRunnerStack } from './stacks/load-runner-stack.js';
 import { MockGatewayStack } from './stacks/mock-gateway-stack.js';
 import { RegionalStack } from './stacks/regional-stack.js';
+import { WitnessStack } from './stacks/witness-stack.js';
 
 export interface BuildOptions {
   version?: string;
@@ -48,12 +50,24 @@ export function buildApp(app: App, opts: BuildOptions = {}) {
     return stack;
   });
 
+  const witness = new WitnessStack(app, 'Seatlock-Witness', {
+    env: { account: config.account, region: config.witness.region },
+    description: 'Seatlock: escrow lease referee (third region)',
+  });
+  for (const r of regional) r.addDependency(witness);
+
+  const edgeCert = new EdgeCertStack(app, 'Seatlock-EdgeCert', {
+    env: { account: config.account, region: 'us-east-1' },
+    description: 'Seatlock: CloudFront certificate (must be us-east-1)',
+    crossRegionReferences: true,
+  });
   const edge = new EdgeStack(app, 'Seatlock-Edge', {
     env: { account: config.account, region: config.primaryRegion },
     description: 'Seatlock: CloudFront front door + edge admission check',
-    apiUrlParam: '/seatlock/mum/api-url',
+    certificate: edgeCert.certificate,
+    crossRegionReferences: true,
   });
-  edge.addDependency(regional[0]!);
+  for (const r of regional) edge.addDependency(r);
 
   // Test-only: k6 load generators. Deployed for a load-test session, destroyed after.
   const loadRunners = new LoadRunnerStack(app, 'Seatlock-LoadRunners', {
@@ -67,5 +81,5 @@ export function buildApp(app: App, opts: BuildOptions = {}) {
     Aspects.of(app).add(new AwsSolutionsChecks({ verbose: true }));
   }
 
-  return { bootstrap, data, gateway, regional, edge, loadRunners };
+  return { bootstrap, data, gateway, regional, witness, edgeCert, edge, loadRunners };
 }

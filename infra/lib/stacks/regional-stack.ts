@@ -3,6 +3,7 @@ import * as ssm from 'aws-cdk-lib/aws-ssm';
 import type { Construct } from 'constructs';
 import { config, regionLabel } from '../config.js';
 import { BookingService } from '../constructs/booking-service.js';
+import { RegionalApiDomain } from '../constructs/regional-api-domain.js';
 
 export interface RegionalStackProps extends StackProps {
   /** Git SHA of the deployed commit, so each region reports what it runs. */
@@ -36,6 +37,7 @@ export class RegionalStack extends Stack {
         throttle: config.apiThrottle,
         gatewayUrlParam: props.gatewayUrlParam ?? '/seatlock/mockgw/api-url',
       });
+      new RegionalApiDomain(this, 'ApiDomain', { api: this.booking.api });
     }
   }
 }

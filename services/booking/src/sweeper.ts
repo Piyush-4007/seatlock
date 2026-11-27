@@ -24,13 +24,16 @@ const FIRST_RUN_LOOKBACK = 60;
  * run catches up from where it stopped instead of a fixed look-back window.
  * TTL is only a storage clean-up; it never frees seats.
  */
-export async function sweepExpired(d: BookingDeps): Promise<SweepResult> {
+export async function sweepExpired(d: BookingDeps, sweepRegion = d.region): Promise<SweepResult> {
   const now = d.now();
+  // Sweeping a taken-over peer's holds keeps its own watermark (single writer per item).
+  const wmKey =
+    sweepRegion === d.region ? sweepPk(d.region) : sweepPk(`${sweepRegion}@${d.region}`);
   const current = minuteBucket(now);
   const wm = await d.ddb.send(
     new GetCommand({
       TableName: d.table,
-      Key: { pk: sweepPk(d.region), sk: META },
+      Key: { pk: wmKey, sk: META },
       ConsistentRead: true,
     }),
   );
@@ -48,7 +51,7 @@ export async function sweepExpired(d: BookingDeps): Promise<SweepResult> {
           TableName: d.table,
           IndexName: GSI1,
           KeyConditionExpression: 'gsi1pk = :pk AND gsi1sk <= :now',
-          ExpressionAttributeValues: { ':pk': holdExpGsiPk(d.region, b), ':now': now },
+          ExpressionAttributeValues: { ':pk': holdExpGsiPk(sweepRegion, b), ':now': now },
           ExclusiveStartKey: start,
         }),
       );
@@ -75,7 +78,7 @@ export async function sweepExpired(d: BookingDeps): Promise<SweepResult> {
       new PutCommand({
         TableName: d.table,
         Item: {
-          pk: sweepPk(d.region),
+          pk: wmKey,
           sk: META,
           type: 'SWEEP',
           swept_through: current - 1,

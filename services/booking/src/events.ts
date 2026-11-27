@@ -24,6 +24,8 @@ export interface CreateEventInput {
   admitRate?: number;
   admitBurst?: number;
   admissionTtlS?: number;
+  /** ESCROW (Seatlock, default) or NAIVE (baseline B2: any region writes any seat). */
+  consistency?: 'ESCROW' | 'NAIVE';
 }
 
 export interface EventLayout {
@@ -58,6 +60,7 @@ export function planEvent(input: CreateEventInput): {
       admit_rate: input.admitRate ?? 100,
       admit_burst: input.admitBurst ?? 100,
       admission_ttl_s: input.admissionTtlS ?? 600,
+      consistency: input.consistency ?? 'ESCROW',
       n_blocks: input.mode === 'SEATED' ? Math.ceil(input.capacity / (input.blockSize ?? 50)) : 0,
     },
   ];

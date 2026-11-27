@@ -18,12 +18,40 @@ import {
 } from '../holds.js';
 import { createOrder, getOrder, type Order, type PaymentDeps } from '../payments/orders.js';
 import { paymentDepsFromEnv } from '../payments/runtime.js';
+import { makeDocClient } from '@seatlock/shared/ddb';
+import { fenceStatus, holdsSlot } from '../escrow/lease.js';
 import { joinQueue, queueStatus, type QueueDeps } from '../queue.js';
 
 const ADMISSION_SECRET_ID = process.env.ADMISSION_SECRET_ID ?? 'seatlock/admission';
+const MULTI = process.env.MULTI_REGION === 'true';
+const SELLING = ['ap-south-1', 'ap-south-2'];
 const deps: PaymentDeps & QueueDeps = Object.assign(paymentDepsFromEnv(), {
   admissionKey: () => getSecret(ADMISSION_SECRET_ID),
+  ...(MULTI
+    ? { regionIndex: SELLING.indexOf(process.env.AWS_REGION ?? 'ap-south-1'), regionCount: 2 }
+    : {}),
 });
+const PEER_API = process.env.PEER_API_URL ?? '';
+const FWD = 'x-seatlock-forwarded';
+const witness = MULTI
+  ? makeDocClient({ region: process.env.WITNESS_REGION ?? 'ap-southeast-1' })
+  : undefined;
+let slotCache: { at: number; held: boolean } | undefined;
+/** Has this region taken over the peer's slot? (cached 2 s; a witness read otherwise) */
+async function peerTakenOverByMe(): Promise<boolean> {
+  if (!MULTI || !deps.peer) return false;
+  if (slotCache && Date.now() - slotCache.at < 2_000) return slotCache.held;
+  const held = await holdsSlot(
+    {
+      witness: witness!,
+      witnessTable: process.env.WITNESS_TABLE ?? 'seatlock-witness',
+      region: deps.region,
+    },
+    deps.peer.region,
+  ).catch(() => false);
+  slotCache = { at: Date.now(), held };
+  return held;
+}
 const sqs = new SQSClient({});
 const WEBHOOK_QUEUE_URL = process.env.WEBHOOK_QUEUE_URL ?? '';
 const GATEWAY_SECRET_ID = process.env.GATEWAY_SECRET_ID ?? 'seatlock/mockgw';
@@ -50,7 +78,12 @@ const JoinBody = z.object({ eventId: Id }).strict();
 
 const json = (statusCode: number, body: unknown, headers: Record<string, string> = {}) => ({
   statusCode,
-  headers: { 'content-type': 'application/json', 'cache-control': 'no-store', ...headers },
+  headers: {
+    'content-type': 'application/json',
+    'cache-control': 'no-store',
+    'x-seatlock-region': process.env.AWS_REGION ?? 'local',
+    ...headers,
+  },
   body: JSON.stringify(body),
 });
 
@@ -103,6 +136,61 @@ function parseJson(e: APIGatewayProxyEventV2): unknown {
 }
 
 /**
+ * Escrow forwarding (design §5.2): replay this request at the peer region with the same
+ * token and idempotency key. One hop only (the peer won't forward again).
+ */
+async function forward(e: APIGatewayProxyEventV2): Promise<APIGatewayProxyStructuredResultV2> {
+  const url = `${PEER_API}${e.rawPath}${e.rawQueryString ? `?${e.rawQueryString}` : ''}`;
+  const pass = ['content-type', 'x-admission-token', 'idempotency-key', 'x-queue-ticket'];
+  const headers: Record<string, string> = { [FWD]: deps.region };
+  for (const h of pass) {
+    const v = header(e, h);
+    if (v) headers[h] = v;
+  }
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: e.requestContext.http.method,
+      headers,
+      ...(e.body ? { body: rawBody(e) } : {}),
+      signal: AbortSignal.timeout(8_000),
+    });
+  } catch {
+    throw new AppError(
+      503,
+      'OWNER_REGION_UNAVAILABLE',
+      'The region that owns these seats is not reachable; retry shortly',
+      undefined,
+      true,
+    );
+  }
+  const out: Record<string, string> = {
+    'content-type': res.headers.get('content-type') ?? 'application/json',
+    'cache-control': 'no-store',
+    'x-seatlock-region': res.headers.get('x-seatlock-region') ?? deps.peer?.region ?? 'peer',
+    'x-seatlock-forwarded-by': deps.region,
+  };
+  for (const h of ['retry-after', 'idempotent-replay']) {
+    const v = res.headers.get(h);
+    if (v) out[h] = v;
+  }
+  return { statusCode: res.status, headers: out, body: await res.text() };
+}
+
+const canForward = (e: APIGatewayProxyEventV2) => MULTI && !!PEER_API && !header(e, FWD);
+
+/** Requests about an existing hold/order run in the hold's region (single writer). */
+async function mustForwardFor(
+  e: APIGatewayProxyEventV2,
+  region: string | undefined,
+): Promise<boolean> {
+  if (!canForward(e)) return false;
+  if (region === undefined) return true; // not replicated here yet: the peer may have it
+  if (region === deps.region) return false;
+  return !(await peerTakenOverByMe());
+}
+
+/**
  * The buyer is whoever the waiting room admitted: identity comes from the signed
  * admission token (also pre-checked at the CloudFront edge), never from a header
  * the client chose.
@@ -131,7 +219,19 @@ async function route(e: APIGatewayProxyEventV2): Promise<APIGatewayProxyStructur
   deps.webhookUrl = `https://${e.requestContext.domainName}/webhooks/payment`;
 
   if (key === 'GET /health') {
-    return json(200, { ok: true, region: deps.region, version: process.env.SEATLOCK_VERSION });
+    // Route 53 drops a region from api.seatlock.link when this answers 503 (taken over).
+    const fence = MULTI ? await fenceStatus(deps.ddb, deps.table, deps.region) : undefined;
+    const takenOver = fence?.status === 'TAKEN_OVER';
+    return json(takenOver ? 503 : 200, {
+      ok: !takenOver,
+      region: deps.region,
+      version: process.env.SEATLOCK_VERSION,
+      ...(fence
+        ? {
+            fence: { status: fence.status, validForMs: Math.max(0, fence.validUntil - Date.now()) },
+          }
+        : {}),
+    });
   }
 
   // ---- public, edge-cacheable event info -----------------------------------
@@ -213,13 +313,25 @@ async function route(e: APIGatewayProxyEventV2): Promise<APIGatewayProxyStructur
           : await createGaHold(deps, { ...common, quantity: body.quantity! });
         return { status: 201, body: publicHold(hold) };
       },
-    );
+    ).catch(async (err: unknown) => {
+      // Seats owned by the other region, or this region's GA stock gone: let the owner decide.
+      if (
+        err instanceof AppError &&
+        (err.code === 'NOT_OWNER' || err.code === 'SOLD_OUT') &&
+        canForward(e)
+      ) {
+        return { forwarded: await forward(e) };
+      }
+      throw err;
+    });
+    if ('forwarded' in res) return res.forwarded;
     return json(res.status, res.body, res.replayed ? { 'idempotent-replay': 'true' } : {});
   }
 
   if (key === 'POST /orders') {
     const a = await admitted(e);
     const { holdId } = OrderBody.parse(parseJson(e));
+    if (await mustForwardFor(e, (await getHold(deps, holdId))?.region)) return forward(e);
     return json(201, publicOrder(await createOrder(deps, holdId, a.buyerId)));
   }
 
@@ -227,6 +339,7 @@ async function route(e: APIGatewayProxyEventV2): Promise<APIGatewayProxyStructur
   if (key === 'GET /orders/{orderId}' && orderId) {
     const a = await admitted(e, true);
     const o = /^[A-Za-z0-9]{1,48}$/.test(orderId) ? await getOrder(deps, orderId) : undefined;
+    if (await mustForwardFor(e, o?.region)) return forward(e);
     if (!o || o.buyerId !== a.buyerId) throw new AppError(404, 'ORDER_NOT_FOUND', 'No such order');
     return json(200, publicOrder(o));
   }
@@ -235,6 +348,7 @@ async function route(e: APIGatewayProxyEventV2): Promise<APIGatewayProxyStructur
   if ((key === 'GET /holds/{holdId}' || key === 'DELETE /holds/{holdId}') && holdId) {
     if (!/^[A-Za-z0-9]{1,40}$/.test(holdId))
       throw new AppError(404, 'HOLD_NOT_FOUND', 'No such hold');
+    if (await mustForwardFor(e, (await getHold(deps, holdId))?.region)) return forward(e);
     if (key === 'GET /holds/{holdId}') {
       const a = await admitted(e, true);
       const h = await getHold(deps, holdId);

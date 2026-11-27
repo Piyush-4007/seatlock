@@ -8,6 +8,13 @@ const deps = paymentDepsFromEnv();
 /** Invoked every minute by EventBridge Scheduler. */
 export async function handler(): Promise<{ released: number; errors: number }> {
   const r = await sweepExpired(deps);
+  // After a takeover the survivor also sweeps the lost region's expired holds.
+  if (deps.peer && (await deps.peer.heldByMe().catch(() => false))) {
+    const p = await sweepExpired(deps, deps.peer.region);
+    r.released += p.released;
+    r.lagsMs.push(...p.lagsMs);
+    r.errors += p.errors;
+  }
   emitMetrics(
     { Region: deps.region },
     {

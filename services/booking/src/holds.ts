@@ -19,6 +19,7 @@ import {
   holdPk,
   minuteBucket,
   seatPk,
+  seatPrefix,
   seatSk,
   shardOf,
 } from '@seatlock/shared/keys';
@@ -42,6 +43,11 @@ export interface BookingDeps {
    * Return false to keep the hold (e.g. it was just paid and is now SOLD).
    */
   beforeRelease?: (hold: Hold) => Promise<boolean>;
+  /**
+   * Escrow (Sprint 4): every seat-writing transaction also checks this region's fence
+   * (`FENCE#<region>.valid_until > now`, kept alive by the lease Lambda).
+   */
+  fencing?: boolean;
 }
 
 export interface SeatRef {
@@ -89,7 +95,7 @@ interface BlockOwnership {
   superseded: boolean;
 }
 
-async function currentBlock(d: BookingDeps, eventId: string, block: string) {
+export async function currentBlock(d: BookingDeps, eventId: string, block: string) {
   const r = await d.ddb.send(
     new QueryCommand({
       TableName: d.table,
@@ -119,6 +125,62 @@ function ownershipCheck(d: BookingDeps, eventId: string, o: BlockOwnership): TxI
       ExpressionAttributeValues: { ':me': d.region },
     },
   };
+}
+
+/** Self-fencing (design §5.4): this region may write seats only while its lease is valid. */
+export function fenceCheck(d: BookingDeps): TxItem {
+  return {
+    ConditionCheck: {
+      TableName: d.table,
+      Key: { pk: `FENCE#${d.region}`, sk: META },
+      ConditionExpression: 'valid_until > :now',
+      ExpressionAttributeValues: { ':now': d.now() },
+    },
+  };
+}
+
+export const fenced = () =>
+  new AppError(
+    503,
+    'REGION_FENCED',
+    'This region cannot sell right now (lease not held); retry',
+    undefined,
+    true,
+  );
+
+/** Event consistency mode: ESCROW (default) or NAIVE (baseline B2, built to oversell). */
+const modeCache = new Map<string, { naive: boolean; at: number }>();
+export async function isNaiveEvent(d: BookingDeps, eventId: string): Promise<boolean> {
+  const hit = modeCache.get(eventId);
+  if (hit && d.now() - hit.at < 30_000) return hit.naive;
+  const r = await d.ddb.send(
+    new GetCommand({ TableName: d.table, Key: { pk: eventPk(eventId), sk: META } }),
+  );
+  const naive = r.Item?.consistency === 'NAIVE';
+  modeCache.set(eventId, { naive, at: d.now() });
+  return naive;
+}
+
+/** Newest seat record of any epoch (lazy copy-forward after a takeover, design §5.5). */
+async function latestSeat(d: BookingDeps, eventId: string, block: string, seat: string) {
+  const r = await d.ddb.send(
+    new QueryCommand({
+      TableName: d.table,
+      KeyConditionExpression: 'pk = :pk AND begins_with(sk, :p)',
+      ExpressionAttributeValues: { ':pk': seatPk(eventId, block), ':p': seatPrefix(seat) },
+      ScanIndexForward: false,
+      Limit: 1,
+      ConsistentRead: true,
+    }),
+  );
+  const it = r.Items?.[0];
+  return it
+    ? {
+        epoch: epochOf(it.sk as string),
+        status: it.status as string,
+        heldUntil: it.held_until as number | undefined,
+      }
+    : undefined;
 }
 
 function holdItem(d: BookingDeps, hold: Hold): TxItem {
@@ -249,14 +311,25 @@ export async function createSeatHold(d: BookingDeps, req: SeatHoldRequest): Prom
   if (uniq.size !== req.seats.length)
     throw new AppError(400, 'DUPLICATE_SEAT', 'Seat listed twice');
 
+  const naive = await isNaiveEvent(d, req.eventId);
   const blocks = [...new Set(req.seats.map((s) => s.block))];
-  const owners = await Promise.all(blocks.map((b) => currentBlock(d, req.eventId, b)));
+  const owners = naive
+    ? blocks.map((block) => ({ block, epoch: 1, owner: d.region, superseded: false }))
+    : await Promise.all(blocks.map((b) => currentBlock(d, req.eventId, b)));
   const notMine = owners.filter((o) => o.owner !== d.region || o.superseded);
   if (notMine.length > 0) {
-    // Sprint 4 forwards these to the owner region instead (design §5.2).
-    throw new AppError(409, 'NOT_OWNER', 'Some seats are owned by another region', {
-      blocks: notMine.map((o) => ({ block: o.block, owner: o.owner })),
-    });
+    // The API forwards this request to the owner region (design §5.2).
+    // retryable: never stored as a final idempotent answer (the API forwards and retries).
+    throw new AppError(
+      409,
+      'NOT_OWNER',
+      'Some seats are owned by another region',
+      {
+        blocks: notMine.map((o) => ({ block: o.block, owner: o.owner })),
+        owners: [...new Set(notMine.map((o) => o.owner))],
+      },
+      true,
+    );
   }
   const epochByBlock = new Map(owners.map((o) => [o.block, o.epoch]));
 
@@ -273,25 +346,72 @@ export async function createSeatHold(d: BookingDeps, req: SeatHoldRequest): Prom
     expiresAt: now + d.holdTtlMs,
   };
 
-  const items: TxItem[] = [
-    ...owners.map((o) => ownershipCheck(d, req.eventId, o)),
-    ...hold.seats.map((s): TxItem => ({
-      Update: {
-        TableName: d.table,
-        Key: { pk: seatPk(req.eventId, s.block), sk: seatSk(s.seat, s.epoch) },
-        UpdateExpression: 'SET #st = :held, hold_id = :h, held_until = :exp',
-        ConditionExpression: 'attribute_exists(pk) AND #st = :avail',
-        ExpressionAttributeNames: { '#st': 'status' },
-        ExpressionAttributeValues: {
-          ':held': 'HELD',
-          ':avail': 'AVAILABLE',
-          ':h': hold.holdId,
-          ':exp': hold.expiresAt,
+  // Seat writes. Epoch 1 records exist from event creation; after a takeover the first
+  // write at the new epoch copies the newest older state forward (expired holds = free).
+  const seatWrites: TxItem[] = [];
+  for (const s of hold.seats) {
+    const key = { pk: seatPk(req.eventId, s.block), sk: seatSk(s.seat, s.epoch) };
+    const values = { ':held': 'HELD', ':h': hold.holdId, ':exp': hold.expiresAt };
+    if (s.epoch === 1) {
+      seatWrites.push({
+        Update: {
+          TableName: d.table,
+          Key: key,
+          UpdateExpression: 'SET #st = :held, hold_id = :h, held_until = :exp',
+          ConditionExpression: 'attribute_exists(pk) AND #st = :avail',
+          ExpressionAttributeNames: { '#st': 'status' },
+          ExpressionAttributeValues: { ...values, ':avail': 'AVAILABLE' },
         },
-      },
-    })),
+      });
+      continue;
+    }
+    const latest = await latestSeat(d, req.eventId, s.block, s.seat);
+    if (latest && latest.epoch === s.epoch) {
+      seatWrites.push({
+        Update: {
+          TableName: d.table,
+          Key: key,
+          UpdateExpression: 'SET #st = :held, hold_id = :h, held_until = :exp',
+          ConditionExpression: '#st = :avail',
+          ExpressionAttributeNames: { '#st': 'status' },
+          ExpressionAttributeValues: { ...values, ':avail': 'AVAILABLE' },
+        },
+      });
+    } else {
+      const free =
+        !latest ||
+        latest.status === 'AVAILABLE' ||
+        (latest.status === 'HELD' && (latest.heldUntil ?? 0) < now);
+      if (!free) {
+        throw new AppError(409, 'SEAT_UNAVAILABLE', 'Some seats are not available', {
+          seats: [{ block: s.block, seat: s.seat }],
+        });
+      }
+      seatWrites.push({
+        Put: {
+          TableName: d.table,
+          Item: {
+            ...key,
+            type: 'SEAT',
+            status: 'HELD',
+            hold_id: hold.holdId,
+            held_until: hold.expiresAt,
+            written_at: now,
+            copied_from_epoch: latest?.epoch,
+          },
+          ConditionExpression: 'attribute_not_exists(pk)',
+        },
+      });
+    }
+  }
+
+  const useFence = d.fencing === true && !naive;
+  const items: TxItem[] = [
+    ...(naive ? [] : owners.map((o) => ownershipCheck(d, req.eventId, o))),
+    ...seatWrites,
     holdItem(d, hold),
     ...(req.admissionNonce ? [nonceItem(d, req.admissionNonce, hold)] : []),
+    ...(useFence ? [fenceCheck(d)] : []),
   ];
 
   try {
@@ -300,8 +420,9 @@ export async function createSeatHold(d: BookingDeps, req: SeatHoldRequest): Prom
   } catch (err) {
     const reasons = cancellationReasons(err);
     if (!reasons) throw err;
-    const nOwn = owners.length;
+    const nOwn = naive ? 0 : owners.length;
     const holdIdx = nOwn + hold.seats.length;
+    if (useFence && reasons[items.length - 1] === 'ConditionalCheckFailed') throw fenced();
     if (reasons[holdIdx] === 'ConditionalCheckFailed') {
       return existingSameHold(d, hold.holdId, {
         buyerId: req.buyerId,
@@ -415,6 +536,7 @@ export async function createGaHold(d: BookingDeps, req: GaHoldRequest): Promise<
       },
       holdItem(d, hold),
       ...(req.admissionNonce ? [nonceItem(d, req.admissionNonce, hold)] : []),
+      ...(d.fencing ? [fenceCheck(d)] : []),
     ];
     try {
       await d.ddb.send(new TransactWriteCommand({ TransactItems: items }));
@@ -430,14 +552,21 @@ export async function createGaHold(d: BookingDeps, req: GaHoldRequest): Promise<
         });
       }
       if (req.admissionNonce && reasons[2] === 'ConditionalCheckFailed') throw admissionUsed();
+      if (d.fencing && reasons[items.length - 1] === 'ConditionalCheckFailed') throw fenced();
       // Shard emptied or contended: try the next one.
     }
   }
 
   const totalMine = mine.reduce((n, s) => n + s.remaining, 0);
   if (totalMine < req.quantity) {
-    // Sprint 4: forward to / rebalance from the other region before saying sold out (G9).
-    throw new AppError(409, 'SOLD_OUT', 'Not enough capacity left in this region');
+    // The API forwards to the other region before telling the buyer it's sold out (G9).
+    throw new AppError(
+      409,
+      'SOLD_OUT',
+      'Not enough capacity left in this region',
+      { region: d.region },
+      d.fencing === true,
+    );
   }
   throw new AppError(409, 'CONFLICT', 'High contention; retry', undefined, true);
 }
@@ -475,6 +604,25 @@ export async function releaseHold(
     return { ...(cur ?? hold), changed: false };
   }
 
+  // Escrow: never write a seat record from an older epoch (another region may own the
+  // block now). Such a seat is already free at the new epoch once the hold has expired.
+  const naive = await isNaiveEvent(d, hold.eventId);
+  const useFence = d.fencing === true && !naive;
+  let seatsToFree = hold.seats;
+  if (useFence && hold.seats.length > 0) {
+    const blocks = [...new Set(hold.seats.map((s) => s.block))];
+    const cur = new Map(
+      (await Promise.all(blocks.map((b) => currentBlock(d, hold.eventId, b)))).map((o) => [
+        o.block,
+        o,
+      ]),
+    );
+    seatsToFree = hold.seats.filter((s) => {
+      const o = cur.get(s.block)!;
+      return o.epoch === s.epoch && o.owner === d.region && !o.superseded;
+    });
+  }
+
   const items: TxItem[] = [
     {
       Update: {
@@ -492,7 +640,7 @@ export async function releaseHold(
         },
       },
     },
-    ...hold.seats.map((s): TxItem => ({
+    ...seatsToFree.map((s): TxItem => ({
       Update: {
         TableName: d.table,
         Key: { pk: seatPk(hold.eventId, s.block), sk: seatSk(s.seat, s.epoch) },
@@ -516,6 +664,7 @@ export async function releaseHold(
           } satisfies TxItem,
         ]
       : []),
+    ...(useFence ? [fenceCheck(d)] : []),
   ];
 
   try {
@@ -523,6 +672,7 @@ export async function releaseHold(
   } catch (err) {
     const reasons = cancellationReasons(err);
     if (!reasons) throw err;
+    if (useFence && reasons[items.length - 1] === 'ConditionalCheckFailed') throw fenced();
     const again = await getHold(d, holdId);
     if (again && again.status !== 'HELD') return { ...again, changed: false }; // someone else got there first
     throw new AppError(409, 'CONFLICT', 'Could not release hold; retry', { reasons }, true);

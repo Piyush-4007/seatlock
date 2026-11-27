@@ -35,6 +35,12 @@ export interface QueueConfig {
 
 export interface QueueDeps extends BookingDeps {
   admissionKey: () => Promise<string>;
+  /**
+   * Multi-region: this region writes only shards with `shard % regionCount === regionIndex`,
+   * so no counter item ever has two writers (MREC would resolve them last-writer-wins).
+   */
+  regionIndex?: number;
+  regionCount?: number;
 }
 
 /**
@@ -78,7 +84,10 @@ export interface JoinResult {
 export async function joinQueue(d: QueueDeps, eventId: string): Promise<JoinResult> {
   const cfg = await queueConfig(d, eventId);
   const rnd = d.random ?? Math.random;
-  const shard = Math.floor(rnd() * cfg.shards);
+  const rc = d.regionCount ?? 1;
+  const ri = d.regionIndex ?? 0;
+  const shards = Math.ceil(Math.max(cfg.shards, rc) / rc) * rc; // multiple of regionCount
+  const shard = Math.floor(rnd() * (shards / rc)) * rc + ri;
   const r = await d.ddb.send(
     new UpdateCommand({
       TableName: d.table,
@@ -89,7 +98,7 @@ export async function joinQueue(d: QueueDeps, eventId: string): Promise<JoinResu
     }),
   );
   const seq = (r.Attributes?.seq as number) - 1; // 0-based
-  const position = seq * cfg.shards + shard;
+  const position = seq * shards + shard;
   const buyerId = `u${randomBytes(9)
     .toString('base64url')
     .replace(/[^A-Za-z0-9]/g, 'x')}`;

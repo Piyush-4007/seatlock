@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { makeDocClient } from '@seatlock/shared/ddb';
 import { gatewayKeys, getSecret } from '@seatlock/shared/secrets';
 import { deriveKey } from '@seatlock/shared/webhook';
+import { holdsSlot } from '../escrow/lease.js';
 import { httpGateway } from './gateway-client.js';
 import { settleBeforeRelease, type PaymentDeps, type RefundRequest } from './orders.js';
 
@@ -47,6 +48,19 @@ export function paymentDepsFromEnv(webhookUrl = process.env.WEBHOOK_URL ?? ''): 
       }
     },
   };
+  if (process.env.MULTI_REGION === 'true') {
+    // Escrow (Sprint 4): fenced seat writes + replicate-before-confirm against the peer.
+    const peerRegion = process.env.PEER_REGION!;
+    const witness = makeDocClient({ region: process.env.WITNESS_REGION ?? 'ap-southeast-1' });
+    const witnessTable = process.env.WITNESS_TABLE ?? 'seatlock-witness';
+    deps.fencing = true;
+    deps.peer = {
+      region: peerRegion,
+      ddb: makeDocClient({ region: peerRegion }),
+      heldByMe: () => holdsSlot({ witness, witnessTable, region: deps.region }, peerRegion),
+      ownSlotMine: () => holdsSlot({ witness, witnessTable, region: deps.region }, deps.region),
+    };
+  }
   deps.beforeRelease = (hold) => settleBeforeRelease(deps, hold);
   return deps;
 }

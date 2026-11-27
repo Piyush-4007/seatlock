@@ -8,6 +8,7 @@ import * as ssm from 'aws-cdk-lib/aws-ssm';
 import { NagSuppressions } from 'cdk-nag';
 import type { Construct } from 'constructs';
 import { config } from '../config.js';
+import { replicaRegions } from './data-stack.js';
 import { throttledHttpApi } from '../constructs/http-api.js';
 import { seatlockFunction } from '../constructs/node-fn.js';
 import { queueWithDlq } from '../constructs/queues.js';
@@ -26,6 +27,8 @@ export class MockGatewayStack extends Stack {
       secretName: config.secrets.gateway,
       description: 'Mock gateway root secret; API key and webhook secret are derived from it',
       generateSecretString: { passwordLength: 48, excludePunctuation: true },
+      // Hyderabad verifies webhooks and calls the gateway too.
+      replicaRegions: replicaRegions(),
       removalPolicy: RemovalPolicy.DESTROY,
     });
     NagSuppressions.addResourceSuppressions(secret, [

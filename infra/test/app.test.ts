@@ -72,13 +72,14 @@ describe('data stack', () => {
       GlobalSecondaryIndexes: [
         Match.objectLike({ IndexName: 'gsi1', Projection: { ProjectionType: 'KEYS_ONLY' } }),
       ],
-      Replicas: [
+      // Every replica (Mumbai and Hyderabad) is deletion-protected with point-in-time recovery.
+      Replicas: ['ap-south-2', 'ap-south-1'].map((Region) =>
         Match.objectLike({
-          Region: 'ap-south-1',
+          Region,
           DeletionProtectionEnabled: true,
           PointInTimeRecoverySpecification: { PointInTimeRecoveryEnabled: true },
         }),
-      ],
+      ),
     });
   });
 
@@ -99,14 +100,52 @@ describe('regional stacks', () => {
     }
   });
 
-  it('booking (API, worker, refund task, sweeper, reconciler) runs in Mumbai only', () => {
+  it('both selling regions run the full booking service + lease watchdog', () => {
     const { regional } = build();
-    const [mum, hyd] = regional.map((s) => Template.fromStack(s));
-    mum!.resourceCountIs('AWS::Lambda::Function', 5);
-    mum!.resourceCountIs('AWS::ApiGatewayV2::Api', 1);
-    mum!.resourceCountIs('AWS::Scheduler::Schedule', 2);
-    mum!.resourceCountIs('AWS::StepFunctions::StateMachine', 1);
-    hyd!.resourceCountIs('AWS::Lambda::Function', 0);
+    for (const t of regional.map((s) => Template.fromStack(s))) {
+      t.resourceCountIs('AWS::Lambda::Function', 6); // api, worker, refund task, sweeper, lease, reconciler
+      t.resourceCountIs('AWS::ApiGatewayV2::Api', 1);
+      t.resourceCountIs('AWS::Scheduler::Schedule', 3); // sweeper, lease, reconciler
+      t.resourceCountIs('AWS::StepFunctions::StateMachine', 1);
+      t.resourceCountIs('AWS::ApiGatewayV2::DomainName', 2); // api.seatlock.link + api-<label>
+      t.resourceCountIs('AWS::Route53::HealthCheck', 1);
+    }
+  });
+
+  it('api.seatlock.link is a health-checked latency record per region', () => {
+    for (const st of build().regional) {
+      Template.fromStack(st).hasResourceProperties('AWS::Route53::RecordSet', {
+        Name: 'api.seatlock.link.',
+        Type: 'A',
+        Region: st.region,
+        SetIdentifier: st.region,
+        HealthCheckId: Match.anyValue(),
+      });
+    }
+  });
+
+  it('escrow env: each region knows its peer and the witness', () => {
+    const [mum, hyd] = build().regional.map((s) => Template.fromStack(s));
+    mum!.hasResourceProperties('AWS::Lambda::Function', {
+      FunctionName: 'seatlock-mum-api',
+      Environment: {
+        Variables: Match.objectLike({
+          MULTI_REGION: 'true',
+          PEER_REGION: 'ap-south-2',
+          PEER_API_URL: 'https://api-hyd.seatlock.link',
+          WITNESS_REGION: 'ap-southeast-1',
+        }),
+      },
+    });
+    hyd!.hasResourceProperties('AWS::Lambda::Function', {
+      FunctionName: 'seatlock-hyd-api',
+      Environment: {
+        Variables: Match.objectLike({
+          PEER_REGION: 'ap-south-1',
+          PEER_API_URL: 'https://api-mum.seatlock.link',
+        }),
+      },
+    });
   });
 
   it('refund workflow is a Standard state machine with full logging and tracing', () => {

@@ -1,6 +1,9 @@
-import { CfnOutput, Duration, Fn, Stack, type StackProps } from 'aws-cdk-lib';
+import { CfnOutput, Duration, Stack, type StackProps } from 'aws-cdk-lib';
 import * as cloudfront from 'aws-cdk-lib/aws-cloudfront';
+import type * as acm from 'aws-cdk-lib/aws-certificatemanager';
 import * as origins from 'aws-cdk-lib/aws-cloudfront-origins';
+import * as route53 from 'aws-cdk-lib/aws-route53';
+import * as r53targets from 'aws-cdk-lib/aws-route53-targets';
 import * as ssm from 'aws-cdk-lib/aws-ssm';
 import { NagSuppressions } from 'cdk-nag';
 import type { Construct } from 'constructs';
@@ -11,8 +14,8 @@ import { config } from '../config.js';
 const here = path.dirname(fileURLToPath(import.meta.url));
 
 export interface EdgeStackProps extends StackProps {
-  /** SSM parameter holding the regional API URL (Mumbai in Sprint 3; Route 53 name in Sprint 4). */
-  apiUrlParam: string;
+  /** us-east-1 certificate for the public name (CloudFront requirement). */
+  certificate: acm.ICertificate;
 }
 
 /**
@@ -40,8 +43,9 @@ export class EdgeStack extends Stack {
       keyValueStore: kvs,
     });
 
-    const apiUrl = ssm.StringParameter.valueForStringParameter(this, props.apiUrlParam);
-    const apiDomain = Fn.select(2, Fn.split('/', apiUrl)); // https://<id>.execute-api.<region>.amazonaws.com
+    // Origin = the Route 53 latency/health-checked name: CloudFront reaches the nearest
+    // healthy region, and drops a dead one without any CloudFront change.
+    const apiDomain = config.domain.api;
     const origin = new origins.HttpOrigin(apiDomain, {
       protocolPolicy: cloudfront.OriginProtocolPolicy.HTTPS_ONLY,
       originSslProtocols: [cloudfront.OriginSslPolicy.TLS_V1_2],
@@ -67,6 +71,9 @@ export class EdgeStack extends Stack {
     const distribution = new cloudfront.Distribution(this, 'Distribution', {
       comment: 'Seatlock public API',
       priceClass: cloudfront.PriceClass.PRICE_CLASS_200, // includes India edge locations
+      domainNames: [config.domain.public],
+      certificate: props.certificate,
+      minimumProtocolVersion: cloudfront.SecurityPolicyProtocol.TLS_V1_2_2021,
       httpVersion: cloudfront.HttpVersion.HTTP2_AND_3,
       defaultBehavior: {
         origin,
@@ -85,6 +92,15 @@ export class EdgeStack extends Stack {
           functionAssociations,
         },
       },
+    });
+
+    new route53.ARecord(this, 'PublicRecord', {
+      zone: route53.HostedZone.fromHostedZoneAttributes(this, 'Zone', {
+        hostedZoneId: config.domain.hostedZoneId,
+        zoneName: config.domain.zoneName,
+      }),
+      recordName: config.domain.public,
+      target: route53.RecordTarget.fromAlias(new r53targets.CloudFrontTarget(distribution)),
     });
 
     new ssm.StringParameter(this, 'DomainParam', {
@@ -111,11 +127,6 @@ export class EdgeStack extends Stack {
         id: 'AwsSolutions-CFR3',
         reason:
           'Access logs not needed; API Gateway access logs and CloudWatch metrics cover the experiment.',
-      },
-      {
-        id: 'AwsSolutions-CFR4',
-        reason:
-          'Default *.cloudfront.net certificate cannot pin a minimum TLS version; a custom domain (Sprint 4) will use TLSv1.2_2021.',
       },
     ]);
   }

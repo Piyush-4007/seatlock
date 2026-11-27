@@ -9,8 +9,23 @@ export const config = {
   primaryRegion: 'ap-south-1',
   /** The two regions that sell tickets (escrow pair). */
   sellingRegions: ['ap-south-1', 'ap-south-2'] as const,
-  /** Regions running the booking service. Sprint 1: Mumbai only; Sprint 4 adds Hyderabad. */
-  bookingRegions: ['ap-south-1'] as readonly string[],
+  /** Regions running the booking service (Sprint 4: both selling regions). */
+  bookingRegions: ['ap-south-1', 'ap-south-2'] as readonly string[],
+  /**
+   * Lease referee for the escrow protocol (docs/design.md §5.4): a single-region table in a
+   * third region, so a partition between Mumbai and Hyderabad can never produce two owners.
+   */
+  witness: { region: 'ap-southeast-1', tableName: 'seatlock-witness' },
+  domain: {
+    zoneName: 'seatlock.link',
+    hostedZoneId: 'Z06951741KFXMV0P5F9CT',
+    /** Route 53 latency + health-checked name in front of both regions. */
+    api: 'api.seatlock.link',
+    /** Per-region names (direct calls, cross-region forwarding, health checks). */
+    regionalApi: (label: string) => `api-${label}.seatlock.link`,
+    /** Public CloudFront name. */
+    public: 'tickets.seatlock.link',
+  },
   tableName: 'seatlock',
   secrets: {
     /** Root secret of the mock gateway (API key + webhook secret are derived). */
@@ -60,8 +75,19 @@ export function regionLabel(region: string): string {
   const labels: Record<string, string> = {
     'ap-south-1': 'mum',
     'ap-south-2': 'hyd',
+    'ap-southeast-1': 'sin',
+    'us-east-1': 'use1',
   };
   const label = labels[region];
   if (!label) throw new Error(`No label configured for region ${region}`);
   return label;
+}
+
+/** The other selling region (escrow pair). */
+export function peerRegion(region: string): string {
+  const peer = config.sellingRegions.find((r) => r !== region);
+  if (!peer || !config.sellingRegions.includes(region as SellingRegion)) {
+    throw new Error(`${region} is not a selling region`);
+  }
+  return peer;
 }

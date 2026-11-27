@@ -10,6 +10,7 @@
 import { parseArgs } from 'node:util';
 import { makeDocClient } from '@seatlock/shared/ddb';
 import { TABLE_NAME } from '@seatlock/shared/table';
+import { armEvent } from '../src/escrow/lease.js';
 import { createEvent } from '../src/events.js';
 
 const { values } = parseArgs({
@@ -28,6 +29,10 @@ const { values } = parseArgs({
     'admit-rate': { type: 'string', default: '100' },
     'admit-burst': { type: 'string', default: '100' },
     'sale-open-in': { type: 'string', default: '0' },
+    /** Fraction of blocks owned by Mumbai (rest: Hyderabad). Omit for single-region (all --owner). */
+    split: { type: 'string' },
+    naive: { type: 'boolean', default: false },
+    'armed-minutes': { type: 'string', default: '120' },
   },
 });
 
@@ -46,12 +51,28 @@ const layout = await createEvent(ddb, values.table!, {
   capacity: Number(values.capacity),
   blockSize: Number(values['block-size']),
   shards: Number(values.shards),
-  ownerFor: () => owner,
+  ownerFor: (i) =>
+    values.split === undefined
+      ? owner
+      : (i * 7919) % 100 < Math.round(Number(values.split) * 100) // spread, not first-N
+        ? 'ap-south-1'
+        : 'ap-south-2',
+  consistency: values.naive ? 'NAIVE' : 'ESCROW',
   queueShards: Number(values['queue-shards']),
   admitRate: Number(values['admit-rate']),
   admitBurst: Number(values['admit-burst']),
   saleOpenAt: Date.now() + Number(values['sale-open-in']) * 1000,
 });
+
+// Arm the lease renewer / takeover watchdog for the sale window (escrow, design §5.4).
+await armEvent(
+  ddb,
+  values.table!,
+  values.event,
+  Date.now() +
+    Number(values['sale-open-in'] ?? 0) * 1000 +
+    Number(values['armed-minutes']) * 60_000,
+);
 
 console.log(
   JSON.stringify(
