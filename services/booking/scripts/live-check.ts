@@ -9,6 +9,7 @@
  */
 import { parseArgs } from 'node:util';
 import { randomUUID } from 'node:crypto';
+import { joinAndAdmit } from './admit.js';
 
 const { values } = parseArgs({
   options: {
@@ -26,12 +27,18 @@ const ttlMs = Number(values['ttl-seconds']) * 1000;
 const slackMs = Number(values['slack-seconds']) * 1000;
 
 type Json = Record<string, unknown>;
+const tokens = new Map<string, string>();
+/** `buyer` is a local label; each label gets its own pass through the waiting room. */
+async function tokenFor(buyer: string): Promise<string> {
+  if (!tokens.has(buyer)) tokens.set(buyer, (await joinAndAdmit(api, values.event!)).token);
+  return tokens.get(buyer)!;
+}
 async function call(method: string, path: string, buyer: string, body?: unknown, idem?: string) {
   const res = await fetch(`${api}${path}`, {
     method,
     headers: {
       'content-type': 'application/json',
-      'x-buyer-id': buyer,
+      ...(path === '/health' ? {} : { 'x-admission-token': await tokenFor(buyer) }),
       ...(idem ? { 'idempotency-key': idem } : {}),
     },
     ...(body ? { body: JSON.stringify(body) } : {}),

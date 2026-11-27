@@ -101,7 +101,7 @@ export class MockGatewayStack extends Stack {
       new SqsEventSource(queue, {
         batchSize: 10,
         reportBatchItemFailures: true,
-        maxConcurrency: 2,
+        maxConcurrency: config.sqsMaxConcurrency,
       }),
     );
 

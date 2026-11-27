@@ -17,10 +17,25 @@ export const config = {
     gateway: 'seatlock/mockgw',
     /** Root secret for signing tickets (QR payloads). */
     tickets: 'seatlock/tickets',
+    /** Waiting-room HMAC key (queue tickets + admission tokens); mirrored into CloudFront KVS. */
+    admission: 'seatlock/admission',
   },
+  edge: {
+    kvsName: 'seatlock-admission',
+  },
+  /** Results bucket for load-test histories (lives in the data stack, survives teardowns). */
+  resultsBucket: 'seatlock-results-228873781549',
   holdTtlSeconds: 300,
-  /** Per-region API stage throttle until admission tokens exist (Sprint 3). */
-  apiThrottle: { rateLimit: 50, burstLimit: 100 },
+  /**
+   * Per-stage API throttle. Low by default (cost guard for public endpoints); a load-test
+   * session deploys with SEATLOCK_API_RATE / SEATLOCK_API_BURST and redeploys the default after.
+   */
+  apiThrottle: {
+    rateLimit: Number(process.env.SEATLOCK_API_RATE ?? 50),
+    burstLimit: Number(process.env.SEATLOCK_API_BURST ?? 100),
+  },
+  /** Max concurrent Lambda pollers per SQS consumer (webhook worker, gateway deliverer). */
+  sqsMaxConcurrency: Number(process.env.SEATLOCK_SQS_CONCURRENCY ?? 2),
   github: {
     owner: 'Piyush-4007',
     repo: 'seatlock',

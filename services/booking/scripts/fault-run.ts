@@ -16,6 +16,7 @@ import { parseArgs } from 'node:util';
 import { makeDocClient } from '@seatlock/shared/ddb';
 import { seatPk } from '@seatlock/shared/keys';
 import { gatewayKeys } from '@seatlock/shared/secrets';
+import { joinAndAdmit } from './admit.js';
 
 const { values } = parseArgs({
   options: {
@@ -77,6 +78,7 @@ const transient = (s: number, b: Record<string, unknown>) =>
 interface Booking {
   i: number;
   buyer: string;
+  token?: string;
   block: string;
   seat: string;
   behaviour: 'pay' | 'abandon' | 'doubleClick';
@@ -103,7 +105,10 @@ const bookings: Booking[] = Array.from({ length: N }, (_, i) => {
 });
 
 async function book(b: Booking) {
-  const headers = { 'content-type': 'application/json', 'x-buyer-id': b.buyer };
+  const adm = await joinAndAdmit(API, values.event!);
+  b.buyer = adm.buyerId;
+  b.token = adm.token;
+  const headers = { 'content-type': 'application/json', 'x-admission-token': adm.token };
   const hold = await http(
     `${API}/holds`,
     {
@@ -175,7 +180,7 @@ for (;;) {
   for (const b of pending) {
     const r = await http(
       `${API}/orders/${b.orderId}`,
-      { headers: { 'x-buyer-id': b.buyer } },
+      { headers: { 'x-admission-token': b.token! } },
       transient,
     );
     b.finalState = r.body.state as string;

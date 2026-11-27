@@ -19,6 +19,11 @@ export interface CreateEventInput {
   saleOpenAt?: number;
   /** Price per seat / GA place, in paise. Default ₹1,000. */
   pricePaise?: number;
+  /** Waiting room: counter shards (1 = single hot counter), admissions/s, initial burst. */
+  queueShards?: number;
+  admitRate?: number;
+  admitBurst?: number;
+  admissionTtlS?: number;
 }
 
 export interface EventLayout {
@@ -49,6 +54,11 @@ export function planEvent(input: CreateEventInput): {
       shards: input.shards,
       sale_open_at: input.saleOpenAt ?? now,
       created_at: now,
+      queue_shards: input.queueShards ?? 1,
+      admit_rate: input.admitRate ?? 100,
+      admit_burst: input.admitBurst ?? 100,
+      admission_ttl_s: input.admissionTtlS ?? 600,
+      n_blocks: input.mode === 'SEATED' ? Math.ceil(input.capacity / (input.blockSize ?? 50)) : 0,
     },
   ];
   const layout: EventLayout = { eventId: input.eventId, mode: input.mode, blocks: [], shards: [] };

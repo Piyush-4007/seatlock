@@ -24,6 +24,10 @@ const { values } = parseArgs({
     owner: { type: 'string' },
     endpoint: { type: 'string' },
     table: { type: 'string', default: TABLE_NAME },
+    'queue-shards': { type: 'string', default: '1' },
+    'admit-rate': { type: 'string', default: '100' },
+    'admit-burst': { type: 'string', default: '100' },
+    'sale-open-in': { type: 'string', default: '0' },
   },
 });
 
@@ -43,6 +47,10 @@ const layout = await createEvent(ddb, values.table!, {
   blockSize: Number(values['block-size']),
   shards: Number(values.shards),
   ownerFor: () => owner,
+  queueShards: Number(values['queue-shards']),
+  admitRate: Number(values['admit-rate']),
+  admitBurst: Number(values['admit-burst']),
+  saleOpenAt: Date.now() + Number(values['sale-open-in']) * 1000,
 });
 
 console.log(

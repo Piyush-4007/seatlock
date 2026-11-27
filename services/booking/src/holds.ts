@@ -203,6 +203,31 @@ async function existingSameHold(
   throw new AppError(409, 'HOLD_ID_CONFLICT', 'A different hold already uses this id');
 }
 
+/** One successful hold per admission: the nonce record names the hold that used it. */
+function nonceItem(d: BookingDeps, nonce: string, hold: Hold): TxItem {
+  return {
+    Put: {
+      TableName: d.table,
+      Item: {
+        pk: `NONCE#${nonce}`,
+        sk: META,
+        type: 'NONCE',
+        hold_id: hold.holdId,
+        ttl: Math.floor(hold.expiresAt / 1000) + 86_400,
+      },
+      ConditionExpression: 'attribute_not_exists(pk) OR hold_id = :h',
+      ExpressionAttributeValues: { ':h': hold.holdId },
+    },
+  };
+}
+
+const admissionUsed = () =>
+  new AppError(
+    409,
+    'ADMISSION_ALREADY_USED',
+    'This admission already holds seats; rejoin the queue for more',
+  );
+
 // ---------------------------------------------------------------------------
 // Assigned seating
 // ---------------------------------------------------------------------------
@@ -212,6 +237,8 @@ export interface SeatHoldRequest {
   eventId: string;
   buyerId: string;
   seats: SeatRef[];
+  /** Single-use admission nonce (Sprint 3): consumed atomically by a successful hold. */
+  admissionNonce?: string;
 }
 
 export async function createSeatHold(d: BookingDeps, req: SeatHoldRequest): Promise<Hold> {
@@ -264,6 +291,7 @@ export async function createSeatHold(d: BookingDeps, req: SeatHoldRequest): Prom
       },
     })),
     holdItem(d, hold),
+    ...(req.admissionNonce ? [nonceItem(d, req.admissionNonce, hold)] : []),
   ];
 
   try {
@@ -273,13 +301,16 @@ export async function createSeatHold(d: BookingDeps, req: SeatHoldRequest): Prom
     const reasons = cancellationReasons(err);
     if (!reasons) throw err;
     const nOwn = owners.length;
-    const holdIdx = items.length - 1;
+    const holdIdx = nOwn + hold.seats.length;
     if (reasons[holdIdx] === 'ConditionalCheckFailed') {
       return existingSameHold(d, hold.holdId, {
         buyerId: req.buyerId,
         eventId: req.eventId,
         seats: req.seats,
       });
+    }
+    if (req.admissionNonce && reasons[holdIdx + 1] === 'ConditionalCheckFailed') {
+      throw admissionUsed();
     }
     if (reasons.slice(0, nOwn).includes('ConditionalCheckFailed')) {
       throw new AppError(409, 'NOT_OWNER', 'Block ownership changed; retry', undefined, true);
@@ -303,6 +334,7 @@ export interface GaHoldRequest {
   eventId: string;
   buyerId: string;
   quantity: number;
+  admissionNonce?: string;
 }
 
 interface Shard {
@@ -382,6 +414,7 @@ export async function createGaHold(d: BookingDeps, req: GaHoldRequest): Promise<
         },
       },
       holdItem(d, hold),
+      ...(req.admissionNonce ? [nonceItem(d, req.admissionNonce, hold)] : []),
     ];
     try {
       await d.ddb.send(new TransactWriteCommand({ TransactItems: items }));
@@ -396,6 +429,7 @@ export async function createGaHold(d: BookingDeps, req: GaHoldRequest): Promise<
           quantity: req.quantity,
         });
       }
+      if (req.admissionNonce && reasons[2] === 'ConditionalCheckFailed') throw admissionUsed();
       // Shard emptied or contended: try the next one.
     }
   }

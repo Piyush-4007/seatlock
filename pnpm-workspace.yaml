@@ -2,3 +2,4 @@ packages:
   - infra
   - services/*
   - mock-gateway
+  - loadtest

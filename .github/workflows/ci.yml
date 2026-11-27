@@ -68,4 +68,4 @@ jobs:
         env:
           SEATLOCK_VERSION: ${{ github.sha }}
         # Seatlock-Bootstrap is deployed by hand only; CI never touches its own role.
-        run: pnpm exec cdk deploy Seatlock-Data Seatlock-MockGateway 'Seatlock-Regional-*' --require-approval never --ci
+        run: pnpm exec cdk deploy Seatlock-Data Seatlock-MockGateway 'Seatlock-Regional-*' Seatlock-Edge --require-approval never --ci

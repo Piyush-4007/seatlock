@@ -162,9 +162,20 @@ export class BookingService extends Construct {
     };
 
     // --- API ------------------------------------------------------------------
-    const apiFn = fn('ApiFn', 'api', 'api', { env: { WEBHOOK_QUEUE_URL: webhookQueue.queueUrl } });
+    const apiFn = fn('ApiFn', 'api', 'api', {
+      env: {
+        WEBHOOK_QUEUE_URL: webhookQueue.queueUrl,
+        ADMISSION_SECRET_ID: config.secrets.admission,
+      },
+    });
     tableAccess(apiFn, [...RW, 'DeleteItem']);
     readSecrets(apiFn);
+    secretsmanager.Secret.fromSecretNameV2(
+      this,
+      'AdmissionSecret',
+      config.secrets.admission,
+    ).grantRead(apiFn);
+    suppressSecretSuffix(apiFn, [config.secrets.admission]);
     webhookQueue.grantSendMessages(apiFn);
     startRefund(apiFn);
 
@@ -179,7 +190,7 @@ export class BookingService extends Construct {
       new SqsEventSource(webhookQueue, {
         batchSize: 10,
         reportBatchItemFailures: true,
-        maxConcurrency: 2,
+        maxConcurrency: config.sqsMaxConcurrency,
       }),
     );
 
@@ -248,6 +259,9 @@ export class BookingService extends Construct {
       handler: apiFn,
       routes: [
         [apigw.HttpMethod.GET, '/health'],
+        [apigw.HttpMethod.GET, '/events/{eventId}'],
+        [apigw.HttpMethod.POST, '/queue/join'],
+        [apigw.HttpMethod.GET, '/queue/status'],
         [apigw.HttpMethod.POST, '/holds'],
         [apigw.HttpMethod.GET, '/holds/{holdId}'],
         [apigw.HttpMethod.DELETE, '/holds/{holdId}'],

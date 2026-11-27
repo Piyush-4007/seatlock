@@ -3,6 +3,8 @@ import { AwsSolutionsChecks } from 'cdk-nag';
 import { config, regionLabel } from './config.js';
 import { BootstrapStack } from './stacks/bootstrap-stack.js';
 import { DataStack } from './stacks/data-stack.js';
+import { EdgeStack } from './stacks/edge-stack.js';
+import { LoadRunnerStack } from './stacks/load-runner-stack.js';
 import { MockGatewayStack } from './stacks/mock-gateway-stack.js';
 import { RegionalStack } from './stacks/regional-stack.js';
 
@@ -46,9 +48,24 @@ export function buildApp(app: App, opts: BuildOptions = {}) {
     return stack;
   });
 
+  const edge = new EdgeStack(app, 'Seatlock-Edge', {
+    env: { account: config.account, region: config.primaryRegion },
+    description: 'Seatlock: CloudFront front door + edge admission check',
+    apiUrlParam: '/seatlock/mum/api-url',
+  });
+  edge.addDependency(regional[0]!);
+
+  // Test-only: k6 load generators. Deployed for a load-test session, destroyed after.
+  const loadRunners = new LoadRunnerStack(app, 'Seatlock-LoadRunners', {
+    env: { account: config.account, region: config.primaryRegion },
+    description: 'Seatlock: TEST-ONLY k6 spot load generators (destroy after each session)',
+    runners: Number(app.node.tryGetContext('runners') ?? 3),
+  });
+  loadRunners.addDependency(data);
+
   if (opts.nag ?? true) {
     Aspects.of(app).add(new AwsSolutionsChecks({ verbose: true }));
   }
 
-  return { bootstrap, data, gateway, regional };
+  return { bootstrap, data, gateway, regional, edge, loadRunners };
 }

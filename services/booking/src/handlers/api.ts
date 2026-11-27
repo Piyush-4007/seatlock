@@ -1,9 +1,12 @@
 import { SendMessageCommand, SQSClient } from '@aws-sdk/client-sqs';
+import { GetCommand } from '@aws-sdk/lib-dynamodb';
 import type { APIGatewayProxyEventV2, APIGatewayProxyStructuredResultV2 } from 'aws-lambda';
 import { z } from 'zod';
 import { AppError } from '@seatlock/shared/errors';
 import { stableHash, withIdempotency } from '@seatlock/shared/idempotency';
-import { gatewayKeys } from '@seatlock/shared/secrets';
+import { META, eventPk } from '@seatlock/shared/keys';
+import { gatewayKeys, getSecret } from '@seatlock/shared/secrets';
+import { verifyAdmission, type AdmissionToken } from '@seatlock/shared/tokens';
 import { SIGNATURE_HEADER, verifyWebhook } from '@seatlock/shared/webhook';
 import {
   createGaHold,
@@ -13,13 +16,19 @@ import {
   releaseHold,
   type Hold,
 } from '../holds.js';
-import { createOrder, getOrder, type Order } from '../payments/orders.js';
+import { createOrder, getOrder, type Order, type PaymentDeps } from '../payments/orders.js';
 import { paymentDepsFromEnv } from '../payments/runtime.js';
+import { joinQueue, queueStatus, type QueueDeps } from '../queue.js';
 
-const deps = paymentDepsFromEnv();
+const ADMISSION_SECRET_ID = process.env.ADMISSION_SECRET_ID ?? 'seatlock/admission';
+const deps: PaymentDeps & QueueDeps = Object.assign(paymentDepsFromEnv(), {
+  admissionKey: () => getSecret(ADMISSION_SECRET_ID),
+});
 const sqs = new SQSClient({});
 const WEBHOOK_QUEUE_URL = process.env.WEBHOOK_QUEUE_URL ?? '';
 const GATEWAY_SECRET_ID = process.env.GATEWAY_SECRET_ID ?? 'seatlock/mockgw';
+/** Read-only calls (order status) keep working this long after the admission expired. */
+const READ_GRACE_S = 3600;
 
 const Id = z.string().regex(/^[A-Za-z0-9_-]{1,40}$/);
 const HoldBody = z
@@ -37,10 +46,11 @@ const HoldBody = z
     message: 'Send exactly one of "seats" or "quantity"',
   });
 const OrderBody = z.object({ holdId: z.string().regex(/^[A-Za-z0-9]{1,40}$/) }).strict();
+const JoinBody = z.object({ eventId: Id }).strict();
 
 const json = (statusCode: number, body: unknown, headers: Record<string, string> = {}) => ({
   statusCode,
-  headers: { 'content-type': 'application/json', ...headers },
+  headers: { 'content-type': 'application/json', 'cache-control': 'no-store', ...headers },
   body: JSON.stringify(body),
 });
 
@@ -92,17 +102,28 @@ function parseJson(e: APIGatewayProxyEventV2): unknown {
   }
 }
 
-function buyerOf(e: APIGatewayProxyEventV2): string {
-  // Sprint 3 replaces this with the buyer id inside the signed admission token.
-  const b = header(e, 'x-buyer-id');
-  if (!b || !/^[A-Za-z0-9_-]{1,64}$/.test(b)) {
+/**
+ * The buyer is whoever the waiting room admitted: identity comes from the signed
+ * admission token (also pre-checked at the CloudFront edge), never from a header
+ * the client chose.
+ */
+async function admitted(e: APIGatewayProxyEventV2, readOnly = false): Promise<AdmissionToken> {
+  const token = header(e, 'x-admission-token');
+  const a = token
+    ? verifyAdmission(
+        await deps.admissionKey(),
+        token,
+        Math.floor(deps.now() / 1000),
+        readOnly ? READ_GRACE_S : 0,
+      )
+    : undefined;
+  if (!a)
     throw new AppError(
       401,
-      'BUYER_REQUIRED',
-      'x-buyer-id header (1-64 chars [A-Za-z0-9_-]) is required',
+      'ADMISSION_REQUIRED',
+      'A valid x-admission-token from the waiting room is required',
     );
-  }
-  return b;
+  return a;
 }
 
 async function route(e: APIGatewayProxyEventV2): Promise<APIGatewayProxyStructuredResultV2> {
@@ -113,7 +134,42 @@ async function route(e: APIGatewayProxyEventV2): Promise<APIGatewayProxyStructur
     return json(200, { ok: true, region: deps.region, version: process.env.SEATLOCK_VERSION });
   }
 
-  // Gateway -> us. Verify the signature, enqueue, answer fast; the worker applies it.
+  // ---- public, edge-cacheable event info -----------------------------------
+  if (key === 'GET /events/{eventId}') {
+    const eventId = Id.parse(e.pathParameters?.eventId);
+    const r = await deps.ddb.send(
+      new GetCommand({ TableName: deps.table, Key: { pk: eventPk(eventId), sk: META } }),
+    );
+    if (!r.Item) throw new AppError(404, 'EVENT_NOT_FOUND', 'No such event');
+    const it = r.Item;
+    return json(
+      200,
+      {
+        eventId,
+        name: it.name,
+        mode: it.mode,
+        capacity: it.capacity,
+        pricePaise: it.price_paise,
+        blockSize: it.block_size,
+        blocks: it.n_blocks,
+        saleOpensAt: iso(it.sale_open_at as number),
+      },
+      { 'cache-control': 'public, max-age=5' },
+    );
+  }
+
+  // ---- waiting room ---------------------------------------------------------
+  if (key === 'POST /queue/join') {
+    const { eventId } = JoinBody.parse(parseJson(e));
+    return json(201, await joinQueue(deps, eventId));
+  }
+  if (key === 'GET /queue/status') {
+    const ticket = header(e, 'x-queue-ticket');
+    if (!ticket) throw new AppError(401, 'TICKET_REQUIRED', 'x-queue-ticket header is required');
+    return json(200, await queueStatus(deps, ticket));
+  }
+
+  // ---- gateway -> us ----------------------------------------------------------
   if (key === 'POST /webhooks/payment') {
     const raw = rawBody(e);
     const { webhookSecret } = await gatewayKeys(GATEWAY_SECRET_ID);
@@ -126,8 +182,9 @@ async function route(e: APIGatewayProxyEventV2): Promise<APIGatewayProxyStructur
     return json(200, { received: true });
   }
 
+  // ---- admitted buyers ----------------------------------------------------------
   if (key === 'POST /holds') {
-    const buyerId = buyerOf(e);
+    const a = await admitted(e);
     const idem = header(e, 'idempotency-key');
     if (!idem || !/^[A-Za-z0-9_-]{8,64}$/.test(idem)) {
       throw new AppError(
@@ -137,43 +194,40 @@ async function route(e: APIGatewayProxyEventV2): Promise<APIGatewayProxyStructur
       );
     }
     const body = HoldBody.parse(parseJson(e));
-    const holdId = deriveHoldId(buyerId, idem);
+    if (body.eventId !== a.eventId)
+      throw new AppError(403, 'WRONG_EVENT', 'Admission is for a different event');
+    const holdId = deriveHoldId(a.buyerId, idem);
     const res = await withIdempotency(
       { ddb: deps.ddb, table: deps.table, now: deps.now },
-      `${buyerId}:${idem}`,
+      `${a.buyerId}:${idem}`,
       stableHash(body),
       async () => {
+        const common = {
+          holdId,
+          eventId: body.eventId,
+          buyerId: a.buyerId,
+          admissionNonce: a.nonce,
+        };
         const hold = body.seats
-          ? await createSeatHold(deps, {
-              holdId,
-              eventId: body.eventId,
-              buyerId,
-              seats: body.seats,
-            })
-          : await createGaHold(deps, {
-              holdId,
-              eventId: body.eventId,
-              buyerId,
-              quantity: body.quantity!,
-            });
+          ? await createSeatHold(deps, { ...common, seats: body.seats })
+          : await createGaHold(deps, { ...common, quantity: body.quantity! });
         return { status: 201, body: publicHold(hold) };
       },
     );
     return json(res.status, res.body, res.replayed ? { 'idempotent-replay': 'true' } : {});
   }
 
-  // One order per hold; naturally idempotent (repeat calls return the same order + intent).
   if (key === 'POST /orders') {
-    const buyerId = buyerOf(e);
+    const a = await admitted(e);
     const { holdId } = OrderBody.parse(parseJson(e));
-    return json(201, publicOrder(await createOrder(deps, holdId, buyerId)));
+    return json(201, publicOrder(await createOrder(deps, holdId, a.buyerId)));
   }
 
   const orderId = e.pathParameters?.orderId;
   if (key === 'GET /orders/{orderId}' && orderId) {
-    const buyerId = buyerOf(e);
+    const a = await admitted(e, true);
     const o = /^[A-Za-z0-9]{1,48}$/.test(orderId) ? await getOrder(deps, orderId) : undefined;
-    if (!o || o.buyerId !== buyerId) throw new AppError(404, 'ORDER_NOT_FOUND', 'No such order');
+    if (!o || o.buyerId !== a.buyerId) throw new AppError(404, 'ORDER_NOT_FOUND', 'No such order');
     return json(200, publicOrder(o));
   }
 
@@ -181,13 +235,14 @@ async function route(e: APIGatewayProxyEventV2): Promise<APIGatewayProxyStructur
   if ((key === 'GET /holds/{holdId}' || key === 'DELETE /holds/{holdId}') && holdId) {
     if (!/^[A-Za-z0-9]{1,40}$/.test(holdId))
       throw new AppError(404, 'HOLD_NOT_FOUND', 'No such hold');
-    const buyerId = buyerOf(e);
     if (key === 'GET /holds/{holdId}') {
+      const a = await admitted(e, true);
       const h = await getHold(deps, holdId);
-      if (!h || h.buyerId !== buyerId) throw new AppError(404, 'HOLD_NOT_FOUND', 'No such hold');
+      if (!h || h.buyerId !== a.buyerId) throw new AppError(404, 'HOLD_NOT_FOUND', 'No such hold');
       return json(200, publicHold(h));
     }
-    const h = await releaseHold(deps, holdId, 'CANCELLED', { buyerId });
+    const a = await admitted(e, true);
+    const h = await releaseHold(deps, holdId, 'CANCELLED', { buyerId: a.buyerId });
     return json(200, publicHold(h));
   }
 
