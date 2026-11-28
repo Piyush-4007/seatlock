@@ -39,6 +39,45 @@ export const SAFETY_MS = 2_000;
 /** Extra wait before taking over: covers witness read latency and clock-rate drift. */
 export const TAKEOVER_MARGIN_MS = 5_000;
 export const RENEW_EVERY_MS = 4_000;
+/**
+ * Silence only counts while I am actually watching. If my own watch had a gap longer
+ * than this (no armed sale, my loop was down), the next observation starts a fresh
+ * episode. Larger than the gap between two lease-loop invocations (~5-10 s).
+ */
+export const WATCH_GAP_MS = 30_000;
+/**
+ * A fresh episode gives the peer one lease-loop schedule period (1 min) plus slack to
+ * start renewing before its silence counts: at the start of a sale both loops wake up
+ * at different moments within the minute (ADR-0013).
+ */
+export const PEER_START_GRACE_MS = 65_000;
+
+/**
+ * Serving-health gate (ADR-0014). The lease loop is a separate function from the API, so
+ * "my lease loop is alive" is not "I can sell". Before renewing, the loop probes its own
+ * region's public /health (API Gateway -> API Lambda -> DynamoDB). After this many failed
+ * probes IN A ROW it stops renewing: the fence lapses and the peer takes over, instead of
+ * a region with a dead API holding its seats hostage. One flaky probe is tolerated (the
+ * fence stays valid L - safety = 13 s after the last renewal; probes run every 4 s).
+ */
+export const SELF_PROBE_FAILURES_TO_STOP = 2;
+
+/**
+ * A probe passed if OUR handler answered for OUR region (200, or 503 while fenced), or the
+ * stage throttled it (429: alive but busy; the peer has the same limits, so a takeover
+ * wouldn't help).
+ */
+export function probeOk(status: number, body: unknown, region: string): boolean {
+  if (status === 429) return true;
+  if (status !== 200 && status !== 503) return false;
+  return (body as { region?: unknown } | null)?.region === region;
+}
+
+/** Track consecutive probe failures; renew (and watch the peer) only while serving. */
+export function selfProbeGate(failuresInARow: number, ok: boolean) {
+  const failures = ok ? 0 : failuresInARow + 1;
+  return { failures, serve: failures < SELF_PROBE_FAILURES_TO_STOP };
+}
 
 export interface LeaseDeps {
   /** Regional table (this region's replica). */
@@ -145,9 +184,10 @@ export type WatchResult =
   { action: 'NONE'; reason: string } | { action: 'TOOK_OVER'; epoch: number; blocks: number };
 
 /**
- * Watch the peer's slot; take it over if its lease stopped moving for L + margin.
- * The observation (rvn, when-first-seen on MY clock) is persisted so it survives
- * across Lambda invocations.
+ * Watch the peer's slot; take it over if its lease stopped moving for L + margin of
+ * CONTINUOUS watching. The observation (rvn, when-first-seen and last-checked on MY
+ * clock) is persisted so it survives across Lambda invocations. Both extra rules only
+ * ever make first_seen later, so they only delay takeovers (ADR-0013).
  */
 export async function watchPeer(d: LeaseDeps): Promise<WatchResult> {
   const slot = d.peerRegion;
@@ -161,17 +201,31 @@ export async function watchPeer(d: LeaseDeps): Promise<WatchResult> {
   const seen = await d.ddb.send(
     new GetCommand({ TableName: d.table, Key: watchKey(slot), ConsistentRead: true }),
   );
-  if (!seen.Item || seen.Item.rvn !== rvn) {
-    await d.ddb.send(
+  const watch = (firstSeen: number) =>
+    d.ddb.send(
       new PutCommand({
         TableName: d.table,
-        Item: { ...watchKey(slot), type: 'WATCH', rvn, first_seen: now },
+        Item: { ...watchKey(slot), type: 'WATCH', rvn, first_seen: firstSeen, last_checked: now },
       }),
     );
+  // A fresh episode: never watched, or my own watch had a gap (e.g. the observation is
+  // left over from the previous sale, hours old). Sprint 5 drill: without this, the first
+  // check of a new sale took over a perfectly healthy peer.
+  const lastChecked = (seen.Item?.last_checked ?? seen.Item?.first_seen) as number | undefined;
+  if (!seen.Item || lastChecked === undefined || now - lastChecked > WATCH_GAP_MS) {
+    await watch(now + PEER_START_GRACE_MS);
+    return { action: 'NONE', reason: 'fresh watch' };
+  }
+  if (seen.Item.rvn !== rvn) {
+    await watch(now);
     return { action: 'NONE', reason: 'lease moving' };
   }
-  const stale = now - (seen.Item.first_seen as number);
-  if (stale < LEASE_MS + TAKEOVER_MARGIN_MS) return { action: 'NONE', reason: `stale ${stale} ms` };
+  const firstSeen = seen.Item.first_seen as number;
+  const stale = now - firstSeen;
+  if (stale < LEASE_MS + TAKEOVER_MARGIN_MS) {
+    await watch(firstSeen);
+    return { action: 'NONE', reason: `stale ${stale} ms` };
+  }
 
   const newEpoch = (lease.Item.epoch as number) + 1;
   try {

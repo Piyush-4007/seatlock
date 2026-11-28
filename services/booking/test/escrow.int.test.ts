@@ -12,6 +12,9 @@ import { localTableInput } from '@seatlock/shared/table';
 import * as gw from '@seatlock/mock-gateway/gateway';
 import {
   LEASE_MS,
+  PEER_START_GRACE_MS,
+  RENEW_EVERY_MS,
+  WATCH_GAP_MS,
   TAKEOVER_MARGIN_MS,
   armEvent,
   fenceStatus,
@@ -28,6 +31,17 @@ import { paymentWorld } from './payments-support.js';
 import { DDB_ENDPOINT, makeTestTable } from './support.js';
 
 const suite = DDB_ENDPOINT ? describe : describe.skip;
+
+/** The peer is silent; I keep my loop running (renew + watch every 4 s) until I take over. */
+async function silenceUntilTakeover(clock: { now: number }, m: LeaseDeps) {
+  for (let i = 0; i < 50; i++) {
+    const r = await watchPeer(m);
+    if (r.action === 'TOOK_OVER') return r;
+    clock.now += RENEW_EVERY_MS;
+    await renewOwnLease(m);
+  }
+  throw new Error('no takeover after 200 s of silence');
+}
 const MUM = 'ap-south-1';
 const HYD = 'ap-south-2';
 
@@ -212,6 +226,63 @@ suite('escrow protocol on DynamoDB Local', () => {
     expect(['REGION_FENCED', 'NOT_OWNER']).toContain(code(blocked));
   });
 
+  it('a new sale never takes over a healthy peer whose loop starts late (Sprint 5 drill bug)', async () => {
+    const w = await world();
+    const m = w.lease(w.mum, w.hyd);
+    const h = w.lease(w.hyd, w.mum);
+    // The previous sale: both alive, Mumbai watching; then the sale ends, both loops idle.
+    await renewOwnLease(h);
+    await watchPeer(m);
+    w.clock.now += 4_000;
+    await watchPeer(m);
+    w.clock.now += 6 * 3_600_000; // hours later the next sale is armed
+    // Mumbai's loop wakes first; Hyderabad's wakes up to a minute later.
+    await renewOwnLease(m);
+    expect(await watchPeer(m)).toMatchObject({ action: 'NONE', reason: 'fresh watch' });
+    for (let t = 0; t < 56_000; t += RENEW_EVERY_MS) {
+      w.clock.now += RENEW_EVERY_MS;
+      await renewOwnLease(m);
+      expect((await watchPeer(m)).action).toBe('NONE'); // before: TOOK_OVER right here
+    }
+    await renewOwnLease(h); // Hyderabad's loop is up
+    for (let i = 0; i < 20; i++) {
+      w.clock.now += RENEW_EVERY_MS;
+      await renewOwnLease(m);
+      await renewOwnLease(h);
+      expect((await watchPeer(m)).action).toBe('NONE');
+    }
+    expect((await renewOwnLease(h)).ok).toBe(true);
+  });
+
+  it('a peer that never starts is taken over after the start grace + L + margin', async () => {
+    const w = await world();
+    const m = w.lease(w.mum, w.hyd);
+    await renewOwnLease(w.lease(w.hyd, w.mum)); // one old renewal, then nothing
+    await renewOwnLease(m);
+    const start = w.clock.now;
+    const t = await silenceUntilTakeover(w.clock, m);
+    expect(t.action).toBe('TOOK_OVER');
+    const took = w.clock.now - start;
+    expect(took).toBeGreaterThanOrEqual(PEER_START_GRACE_MS + LEASE_MS + TAKEOVER_MARGIN_MS);
+    expect(took).toBeLessThan(
+      PEER_START_GRACE_MS + LEASE_MS + TAKEOVER_MARGIN_MS + 2 * RENEW_EVERY_MS,
+    );
+  });
+
+  it('a gap in my own watching restarts the silence clock', async () => {
+    const w = await world();
+    const m = w.lease(w.mum, w.hyd);
+    const h = w.lease(w.hyd, w.mum);
+    await renewOwnLease(h);
+    await watchPeer(m); // fresh
+    w.clock.now += PEER_START_GRACE_MS;
+    await renewOwnLease(h);
+    await watchPeer(m); // lease moving: silence clock from here
+    w.clock.now += WATCH_GAP_MS + 1; // my loop was down
+    await renewOwnLease(m);
+    expect(await watchPeer(m)).toMatchObject({ action: 'NONE', reason: 'fresh watch' });
+  });
+
   it('after takeover: lazy copy-forward (free/expired -> sellable, sold/held -> not) and late writes are harmless', async () => {
     const w = await world();
     const m = w.lease(w.mum, w.hyd);
@@ -255,11 +326,10 @@ suite('escrow protocol on DynamoDB Local', () => {
       },
     );
 
-    // Hyderabad dies; Mumbai takes over after L + margin.
-    await watchPeer(m);
-    w.clock.now += 400_000; // > hold TTL (S002 expired) and > L + margin
+    // Hyderabad dies; Mumbai takes over after L + margin of continuous watching.
+    expect((await silenceUntilTakeover(w.clock, m)).action).toBe('TOOK_OVER');
+    w.clock.now += 400_000; // > hold TTL (S002 expired)
     await renewOwnLease(m);
-    expect((await watchPeer(m)).action).toBe('TOOK_OVER');
 
     const M = w.booking(w.mum);
     const tryHold = (seat: string, buyer: string) =>
@@ -311,10 +381,7 @@ suite('escrow protocol on DynamoDB Local', () => {
     const h = w.lease(w.hyd, w.mum);
     await renewOwnLease(m);
     await renewOwnLease(h);
-    await watchPeer(m);
-    w.clock.now += LEASE_MS + TAKEOVER_MARGIN_MS + 1_000; // Hyderabad stopped renewing
-    await renewOwnLease(m);
-    expect((await watchPeer(m)).action).toBe('TOOK_OVER');
+    expect((await silenceUntilTakeover(w.clock, m)).action).toBe('TOOK_OVER'); // Hyderabad stopped
 
     const M = w.booking(w.mum);
     const H = w.booking(w.hyd);

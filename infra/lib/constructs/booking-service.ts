@@ -257,7 +257,11 @@ export class BookingService extends Construct {
 
     // --- lease renewer / takeover watchdog (escrow, design §5.4) ------------------
     // Runs every minute and loops for ~55 s while a sale is armed; exits at once otherwise.
-    const leaseFn = fn('LeaseFn', 'lease', 'lease', { timeout: Duration.seconds(70) });
+    const leaseFn = fn('LeaseFn', 'lease', 'lease', {
+      timeout: Duration.seconds(70),
+      // Renew only while this region can actually serve: probe its own public API (ADR-0014).
+      env: { SELF_HEALTH_URL: `https://${config.domain.regionalApi(label)}/health` },
+    });
     tableAccess(leaseFn, RW);
     leaseFn.addToRolePolicy(
       new iam.PolicyStatement({

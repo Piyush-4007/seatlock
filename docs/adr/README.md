@@ -16,3 +16,5 @@ Each ADR states the decision, the alternatives it beat, and what would make us r
 | [0010](0010-witness-and-model-checked-escrow.md)       | Third-region witness for leases; model-checked escrow (two v1 bugs found and fixed)                  | Accepted |
 | [0011](0011-fence-out-of-transactions.md)              | Fence checked before each seat write, not inside the transaction (found by the Sprint 4 storms)      | Accepted |
 | [0012](0012-two-phase-hand-back.md)                    | Hand a slot back in two phases, gated on replication (model rejected two simpler versions)           | Accepted |
+| [0013](0013-continuous-watch-before-takeover.md)       | Count a peer's silence only while continuously watching (found by the first live region-kill drill)  | Accepted |
+| [0014](0014-lease-gated-on-serving-health.md)          | Renew the lease only while the region can serve (found by region-kill drill 2)                       | Accepted |

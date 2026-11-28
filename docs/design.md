@@ -112,7 +112,7 @@ A recovered region starts as a non-owner, reads current ownership, and only writ
 
 ### 5.10 As built in Sprint 4 (supersedes parts of 5.4–5.6)
 
-- **Leases live at a witness** in a third region (Singapore), not in the regional tables: renew with a conditional write every 4 s, publish `FENCE#<region>`, and check it on the region's own clock before every seat write, with at least 1.5 s of lease left (not inside the transaction: ADR-0011). Takeover is a compare-and-set on the peer's unchanged `rvn` after 15 s + 5 s (ADR-0010).
+- **Leases live at a witness** in a third region (Singapore), not in the regional tables: renew with a conditional write every 4 s, publish `FENCE#<region>`, and check it on the region's own clock before every seat write, with at least 1.5 s of lease left (not inside the transaction: ADR-0011). Takeover is a compare-and-set on the peer's unchanged `rvn` after 15 s + 5 s of continuous watching, with a one-minute start grace for a fresh watch (ADR-0010, ADR-0013). A region renews only while its own public `/health` answers (2 failed probes in a row stop renewals), so a region whose API is dead loses its slot even if its lease loop is fine (ADR-0014).
 - **Replicate-before-confirm also checks the peer's view of block ownership**: the peer must still name this region as owner at the sale's epoch, else refund.
 - **Hand-back** after recovery is two-phase: return the blocks at epoch n+1, then give the witness slot back only once the home replica has every ownership and seat item for them (ADR-0012).
 - **Degraded confirm** requires holding the peer's slot _and_ my own, a valid fence, and local block ownership at the sale's epoch.

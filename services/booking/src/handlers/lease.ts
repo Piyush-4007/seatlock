@@ -3,7 +3,9 @@ import { emitMetrics } from '@seatlock/shared/metrics';
 import {
   RENEW_EVERY_MS,
   isArmed,
+  probeOk,
   renewOwnLease,
+  selfProbeGate,
   watchPeer,
   type LeaseDeps,
 } from '../escrow/lease.js';
@@ -18,6 +20,20 @@ const deps: LeaseDeps = {
   now: () => Date.now(),
 };
 
+const SELF_HEALTH_URL = process.env.SELF_HEALTH_URL;
+
+/** One end-to-end probe of my own region's public API (ADR-0014). */
+async function probeSelf(): Promise<boolean> {
+  if (!SELF_HEALTH_URL) return true;
+  try {
+    const r = await fetch(SELF_HEALTH_URL, { signal: AbortSignal.timeout(2_000) });
+    const body: unknown = await r.json().catch(() => null);
+    return probeOk(r.status, body, deps.region);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Invoked every minute. While any sale is armed it loops for ~55 s: renew my lease
  * every 4 s and watch the peer's. Unarmed: returns immediately (idle cost ~ 0).
@@ -29,7 +45,19 @@ export async function handler(): Promise<{ armed: boolean; renewals: number; tak
   let renewals = 0;
   let failures = 0;
   let takeovers = 0;
+  let probeFailures = 0;
+  let unservedTicks = 0;
   while (Date.now() - start < 55_000) {
+    // Can this region actually sell? If not, don't renew (and don't take over the peer):
+    // let the fence lapse so the healthy region takes my slot (ADR-0014).
+    const gate = selfProbeGate(probeFailures, await probeSelf());
+    probeFailures = gate.failures;
+    if (!gate.serve) {
+      unservedTicks++;
+      console.error(JSON.stringify({ msg: 'self-probe failing, not renewing', probeFailures }));
+      await new Promise((res) => setTimeout(res, RENEW_EVERY_MS));
+      continue;
+    }
     // One failed call must never end the loop: a dead loop stops renewals for up to a
     // minute and the peer takes over (Sprint 4 storms). Retry soon instead.
     let ok = false;
@@ -54,6 +82,7 @@ export async function handler(): Promise<{ armed: boolean; renewals: number; tak
       LeaseRenewals: { unit: 'Count', values: [renewals] },
       LeaseRenewFailures: { unit: 'Count', values: [failures] },
       Takeovers: { unit: 'Count', values: [takeovers] },
+      LeaseUnservedTicks: { unit: 'Count', values: [unservedTicks] },
     },
   );
   return { armed: true, renewals, takeovers };
