@@ -51,6 +51,8 @@ const { values: v } = parseArgs({
     bases: { type: 'string' },
     mode: { type: 'string', default: 'SEATED' },
     gw: { type: 'string' },
+    /** Clients switch to the other base on no answer / 5xx (region-kill drills). */
+    failover: { type: 'boolean', default: false },
   },
 });
 if (!v.event || !(v.base || v.bases) || !v.gw)
@@ -144,7 +146,7 @@ const send = await ssm.send(
           `-e MODE=${v.mode} -e BASES=${v.bases ?? v.base} -e GW=${v.gw} -e EVENT=${v.event} -e JOIN_EVENT=${v['join-event'] ?? v.event}`,
           `-e BLOCKS=${v.blocks} -e BLOCK_SIZE=${v['block-size']}`,
           `-e JOIN_RATE=${share(v['join-rate']!)} -e BUYER_RATE=${share(v['buyer-rate']!)}`,
-          `-e RAMP=${v.ramp} -e HOLD_FOR=${v['hold-for']} -e RUNNER=$IID`,
+          `-e RAMP=${v.ramp} -e HOLD_FOR=${v['hold-for']} -e RUNNER=$IID -e FAILOVER=${v.failover ? 1 : 0}`,
           '/tmp/k6/spike.js > /tmp/k6/stdout.txt 2>&1 || true',
         ].join(' '),
         'gzip -f /tmp/k6/ops.jsonl',

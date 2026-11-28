@@ -3,3 +3,4 @@ packages:
   - services/*
   - mock-gateway
   - loadtest
+  - chaos

@@ -36,6 +36,28 @@ importers:
         specifier: ^3.0.0
         version: 3.2.7(@types/node@22.20.7)(tsx@4.23.15)
 
+  chaos:
+    dependencies:
+      '@aws-sdk/client-iam':
+        specifier: ^3.700.0
+        version: 3.1179.0
+      '@aws-sdk/client-lambda':
+        specifier: ^3.700.0
+        version: 3.1178.0
+      '@aws-sdk/client-route-53':
+        specifier: ^3.700.0
+        version: 3.1179.0
+      '@aws-sdk/lib-dynamodb':
+        specifier: ^3.700.0
+        version: 3.1178.0(@aws-sdk/client-dynamodb@3.1178.0)
+      '@seatlock/shared':
+        specifier: workspace:*
+        version: link:../services/shared
+    devDependencies:
+      tsx:
+        specifier: ^4.19.2
+        version: 4.23.15
+
   infra:
     dependencies:
       aws-cdk-lib:
@@ -185,8 +207,16 @@ packages:
     resolution: {integrity: sha512-dlbPJOaMG6r2ZLHl0d2QYUjcoCEP/jVS4NWIc8Q2AXPpo6b0t3pnrSpbyYysryFPyVVRZ44si8vXzMVHmyv/Jg==}
     engines: {node: '>=20.0.0'}
 
+  '@aws-sdk/client-iam@3.1179.0':
+    resolution: {integrity: sha512-ck30p3Horm4ExuhsfYwItCT/bzLe2Xy3/yRsr5lRrtxEOh/2ZfZv9KNxevpVu+Ic0Jiix6pomMizjGbHoHCy8Q==}
+    engines: {node: '>=20.0.0'}
+
   '@aws-sdk/client-lambda@3.1178.0':
     resolution: {integrity: sha512-eEpEiEaEDEZV9JanE+N/Y3mcIYKy0tc/BtFDgA6N+SPQQR1TP1Hctnq+nDkLBRUh2jv0bi25wwZnr6jezX6Sfg==}
+    engines: {node: '>=20.0.0'}
+
+  '@aws-sdk/client-route-53@3.1179.0':
+    resolution: {integrity: sha512-SGmhUmiikT+TJ2e5lMphsWhlCHFit3X1jttXZTXrn3wmoP6KU4oN1JN8HTMM1+kAdG4YRIrdRZLS9QJjm/QeGA==}
     engines: {node: '>=20.0.0'}
 
   '@aws-sdk/client-s3@3.1179.0':
@@ -265,6 +295,10 @@ packages:
 
   '@aws-sdk/middleware-sdk-ec2@3.972.74':
     resolution: {integrity: sha512-/2dj7SjYpcAf9+OG5+KdZDbPvDdT4P3NgiVwLFYyoi+JRvrPLbPn9xZpzF5aqPx5j4y+2Uti03RJM0IgiTgJiw==}
+    engines: {node: '>=20.0.0'}
+
+  '@aws-sdk/middleware-sdk-route53@3.972.29':
+    resolution: {integrity: sha512-diGRRZq4KZJA8pQ/SJRYnY1lhD0HEh+ONcdvrXcYKoHnl9Zyn9fDPVxcvF00eOjUwxFL5+VsINqpJc5GmiGWjA==}
     engines: {node: '>=20.0.0'}
 
   '@aws-sdk/middleware-sdk-s3@3.972.92':
@@ -1611,10 +1645,33 @@ snapshots:
       '@smithy/types': 4.20.0
       tslib: 2.9.1
 
+  '@aws-sdk/client-iam@3.1179.0':
+    dependencies:
+      '@aws-sdk/core': 3.981.2
+      '@aws-sdk/credential-provider-node': 3.972.99
+      '@aws-sdk/types': 3.975.1
+      '@smithy/core': 3.41.1
+      '@smithy/fetch-http-handler': 5.8.1
+      '@smithy/node-http-handler': 4.14.2
+      '@smithy/types': 4.20.0
+      tslib: 2.9.1
+
   '@aws-sdk/client-lambda@3.1178.0':
     dependencies:
       '@aws-sdk/core': 3.981.2
       '@aws-sdk/credential-provider-node': 3.972.99
+      '@aws-sdk/types': 3.975.1
+      '@smithy/core': 3.41.1
+      '@smithy/fetch-http-handler': 5.8.1
+      '@smithy/node-http-handler': 4.14.2
+      '@smithy/types': 4.20.0
+      tslib: 2.9.1
+
+  '@aws-sdk/client-route-53@3.1179.0':
+    dependencies:
+      '@aws-sdk/core': 3.981.2
+      '@aws-sdk/credential-provider-node': 3.972.99
+      '@aws-sdk/middleware-sdk-route53': 3.972.29
       '@aws-sdk/types': 3.975.1
       '@smithy/core': 3.41.1
       '@smithy/fetch-http-handler': 5.8.1
@@ -1811,6 +1868,12 @@ snapshots:
       '@aws-sdk/types': 3.975.1
       '@smithy/core': 3.41.1
       '@smithy/signature-v4': 5.7.5
+      '@smithy/types': 4.20.0
+      tslib: 2.9.1
+
+  '@aws-sdk/middleware-sdk-route53@3.972.29':
+    dependencies:
+      '@aws-sdk/types': 3.975.1
       '@smithy/types': 4.20.0
       tslib: 2.9.1
 

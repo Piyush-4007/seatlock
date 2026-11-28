@@ -24,6 +24,9 @@ const RAMP = E.RAMP || '10s';
 const HOLD_FOR = E.HOLD_FOR || '20s';
 const JOIN_RATE = Number(E.JOIN_RATE || 0);
 const BUYER_RATE = Number(E.BUYER_RATE || 0);
+// FAILOVER=1: a client that gets no answer or a 5xx (other than BUSY) from its region
+// switches to the next base, like an app falling back to the other regional endpoint.
+const FAILOVER = E.FAILOVER === '1';
 
 const opMs = new Trend('op_ms', true);
 const outcomes = new Counter('outcomes');
@@ -67,7 +70,8 @@ export const options = {
 };
 
 const J = { 'content-type': 'application/json' };
-const base = () => BASES[__VU % BASES.length];
+let pref = __VU % BASES.length; // per VU (each VU has its own JS runtime)
+const base = () => BASES[pref];
 
 function code(r) {
   try {
@@ -106,6 +110,25 @@ function withRetry(fn, tries) {
   for (let i = 0; i < tries; i++) {
     r = fn();
     if (r.status !== 0 && r.status !== 429 && r.status < 500) return r;
+    if (
+      FAILOVER &&
+      BASES.length > 1 &&
+      (r.status === 0 || (r.status >= 500 && code(r) !== 'BUSY'))
+    ) {
+      outcomes.add(1, { op: 'failover', s: String(r.status) });
+      console.log(
+        JSON.stringify({
+          op: 'failover',
+          s: r.status,
+          c: code(r),
+          ms: Math.round(r.timings.duration),
+          at: Date.now(),
+          run: RUNNER,
+          via: base(),
+        }),
+      );
+      pref = (pref + 1) % BASES.length;
+    }
     sleep(Math.min(4, 0.2 * Math.pow(2, i)) * (0.5 + Math.random()));
   }
   return r;
