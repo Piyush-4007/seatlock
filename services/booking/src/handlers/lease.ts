@@ -30,8 +30,15 @@ export async function handler(): Promise<{ armed: boolean; renewals: number; tak
   let failures = 0;
   let takeovers = 0;
   while (Date.now() - start < 55_000) {
-    const r = await renewOwnLease(deps);
-    if (r.ok) renewals++;
+    // One failed call must never end the loop: a dead loop stops renewals for up to a
+    // minute and the peer takes over (Sprint 4 storms). Retry soon instead.
+    let ok = false;
+    try {
+      ok = (await renewOwnLease(deps)).ok;
+    } catch (err) {
+      console.error(JSON.stringify({ msg: 'renew failed', err: String(err) }));
+    }
+    if (ok) renewals++;
     else failures++;
     try {
       const w = await watchPeer(deps);
@@ -39,7 +46,7 @@ export async function handler(): Promise<{ armed: boolean; renewals: number; tak
     } catch (err) {
       console.error(JSON.stringify({ msg: 'watch failed', err: String(err) }));
     }
-    await new Promise((res) => setTimeout(res, RENEW_EVERY_MS));
+    await new Promise((res) => setTimeout(res, ok ? RENEW_EVERY_MS : 500));
   }
   emitMetrics(
     { Region: deps.region },

@@ -1,6 +1,6 @@
 # ADR-0010: A third-region witness for leases, and a model-checked escrow protocol
 
-**Status:** Accepted · 28 Nov 2026
+**Status:** Accepted · 28 Nov 2026 · fence check amended by [ADR-0011](0011-fence-out-of-transactions.md)
 
 ## Context
 

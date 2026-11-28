@@ -23,8 +23,7 @@ import type { Intent, WebhookEvent } from '@seatlock/shared/gateway-types';
 import { META, blockPrefix, epochOf, eventPk, holdPk, seatPk, seatSk } from '@seatlock/shared/keys';
 import {
   currentBlock,
-  fenceCheck,
-  fenced,
+  assertFence,
   getHold,
   isNaiveEvent,
   type BookingDeps,
@@ -374,15 +373,13 @@ async function confirm(
         ConditionExpression: 'attribute_not_exists(pk)',
       },
     },
-    ...(escrow && d.fencing ? [fenceCheck(d)] : []),
   ];
+  if (escrow && d.fencing) await assertFence(d);
   try {
     await d.ddb.send(new TransactWriteCommand({ TransactItems: items }));
   } catch (err) {
     const reasons = cancellationReasons(err);
     if (!reasons) throw err;
-    if (escrow && d.fencing && reasons[items.length - 1] === 'ConditionalCheckFailed')
-      throw fenced();
     return false;
   }
   if (escrow) await finishConfirm(d, { ...order, intentId });

@@ -54,6 +54,7 @@ export function paymentDepsFromEnv(webhookUrl = process.env.WEBHOOK_URL ?? ''): 
     const witness = makeDocClient({ region: process.env.WITNESS_REGION ?? 'ap-southeast-1' });
     const witnessTable = process.env.WITNESS_TABLE ?? 'seatlock-witness';
     deps.fencing = true;
+    deps.fenceCacheMs = 1_000;
     deps.peer = {
       region: peerRegion,
       ddb: makeDocClient({ region: peerRegion }),

@@ -14,3 +14,4 @@ Each ADR states the decision, the alternatives it beat, and what would make us r
 | [0008](0008-payments-mock-gateway-and-self-healing.md) | Payments: mock gateway with fault injection, settle-before-release, self-healing reconciler          | Accepted |
 | [0009](0009-waiting-room-and-edge.md)                  | Waiting room: sharded positions, time-based admission, edge token check (CloudFront Functions + KVS) | Accepted |
 | [0010](0010-witness-and-model-checked-escrow.md)       | Third-region witness for leases; model-checked escrow (two v1 bugs found and fixed)                  | Accepted |
+| [0011](0011-fence-out-of-transactions.md)              | Fence checked before each seat write, not inside the transaction (found by the Sprint 4 storms)      | Accepted |

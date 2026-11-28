@@ -44,10 +44,12 @@ export interface BookingDeps {
    */
   beforeRelease?: (hold: Hold) => Promise<boolean>;
   /**
-   * Escrow (Sprint 4): every seat-writing transaction also checks this region's fence
-   * (`FENCE#<region>.valid_until > now`, kept alive by the lease Lambda).
+   * Escrow (Sprint 4): every seat write first checks this region's fence
+   * (`FENCE#<region>.valid_until`, kept alive by the lease Lambda) on this region's clock.
    */
   fencing?: boolean;
+  /** Reuse a positive fence read for this long (ms). 0 = read every time (tests). */
+  fenceCacheMs?: number;
 }
 
 export interface SeatRef {
@@ -127,16 +129,40 @@ function ownershipCheck(d: BookingDeps, eventId: string, o: BlockOwnership): TxI
   };
 }
 
-/** Self-fencing (design §5.4): this region may write seats only while its lease is valid. */
-export function fenceCheck(d: BookingDeps): TxItem {
-  return {
-    ConditionCheck: {
-      TableName: d.table,
-      Key: { pk: `FENCE#${d.region}`, sk: META },
-      ConditionExpression: 'valid_until > :now',
-      ExpressionAttributeValues: { ':now': d.now() },
-    },
-  };
+/**
+ * Time a seat write may take after the fence check (ms). A write is only started if the
+ * fence stays valid for at least this long, so it lands before the lease runs out.
+ */
+export const FENCE_BUDGET_MS = 1_500;
+
+const fenceCache = new Map<string, { validUntil: number; readAt: number }>();
+
+/**
+ * Self-fencing (design §5.4): this region may write seats only while its lease is valid,
+ * judged on its own clock (exactly what the protocol model checks).
+ *
+ * Not a ConditionCheck inside the transaction: that put ONE item into every seat
+ * transaction in the region, so under load the transactions conflicted with each other
+ * and the lease Lambda could no longer renew the fence (Sprint 4 storms, ADR-0011).
+ * Reads are eventually consistent: a stale read can only show an OLDER, smaller
+ * valid_until, which fences sooner, never later.
+ */
+export async function assertFence(d: BookingDeps): Promise<void> {
+  const key = `${d.table}|${d.region}`;
+  const now = d.now();
+  const ttl = d.fenceCacheMs ?? 0;
+  let f = fenceCache.get(key);
+  if (!f || ttl === 0 || now - f.readAt >= ttl || now - f.readAt < 0) {
+    const r = await d.ddb.send(
+      new GetCommand({ TableName: d.table, Key: { pk: `FENCE#${d.region}`, sk: META } }),
+    );
+    f = { validUntil: (r.Item?.valid_until as number | undefined) ?? 0, readAt: now };
+    if (ttl > 0) fenceCache.set(key, f);
+  }
+  if (f.validUntil - now < FENCE_BUDGET_MS) {
+    fenceCache.delete(key);
+    throw fenced();
+  }
 }
 
 export const fenced = () =>
@@ -406,12 +432,12 @@ export async function createSeatHold(d: BookingDeps, req: SeatHoldRequest): Prom
   }
 
   const useFence = d.fencing === true && !naive;
+  if (useFence) await assertFence(d);
   const items: TxItem[] = [
     ...(naive ? [] : owners.map((o) => ownershipCheck(d, req.eventId, o))),
     ...seatWrites,
     holdItem(d, hold),
     ...(req.admissionNonce ? [nonceItem(d, req.admissionNonce, hold)] : []),
-    ...(useFence ? [fenceCheck(d)] : []),
   ];
 
   try {
@@ -422,7 +448,6 @@ export async function createSeatHold(d: BookingDeps, req: SeatHoldRequest): Prom
     if (!reasons) throw err;
     const nOwn = naive ? 0 : owners.length;
     const holdIdx = nOwn + hold.seats.length;
-    if (useFence && reasons[items.length - 1] === 'ConditionalCheckFailed') throw fenced();
     if (reasons[holdIdx] === 'ConditionalCheckFailed') {
       return existingSameHold(d, hold.holdId, {
         buyerId: req.buyerId,
@@ -536,8 +561,8 @@ export async function createGaHold(d: BookingDeps, req: GaHoldRequest): Promise<
       },
       holdItem(d, hold),
       ...(req.admissionNonce ? [nonceItem(d, req.admissionNonce, hold)] : []),
-      ...(d.fencing ? [fenceCheck(d)] : []),
     ];
+    if (d.fencing) await assertFence(d);
     try {
       await d.ddb.send(new TransactWriteCommand({ TransactItems: items }));
       return hold;
@@ -552,7 +577,6 @@ export async function createGaHold(d: BookingDeps, req: GaHoldRequest): Promise<
         });
       }
       if (req.admissionNonce && reasons[2] === 'ConditionalCheckFailed') throw admissionUsed();
-      if (d.fencing && reasons[items.length - 1] === 'ConditionalCheckFailed') throw fenced();
       // Shard emptied or contended: try the next one.
     }
   }
@@ -664,15 +688,14 @@ export async function releaseHold(
           } satisfies TxItem,
         ]
       : []),
-    ...(useFence ? [fenceCheck(d)] : []),
   ];
+  if (useFence) await assertFence(d);
 
   try {
     await d.ddb.send(new TransactWriteCommand({ TransactItems: items }));
   } catch (err) {
     const reasons = cancellationReasons(err);
     if (!reasons) throw err;
-    if (useFence && reasons[items.length - 1] === 'ConditionalCheckFailed') throw fenced();
     const again = await getHold(d, holdId);
     if (again && again.status !== 'HELD') return { ...again, changed: false }; // someone else got there first
     throw new AppError(409, 'CONFLICT', 'Could not release hold; retry', { reasons }, true);

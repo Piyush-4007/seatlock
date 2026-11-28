@@ -131,6 +131,40 @@ suite('escrow protocol on DynamoDB Local', () => {
     expect(code(after)).toBe('REGION_FENCED');
   });
 
+  it('seat writes and lease renewals never conflict on the fence (Sprint 4 storm bug)', async () => {
+    const w = await world();
+    expect((await renewOwnLease(w.lease(w.mum, w.hyd))).ok).toBe(true);
+    const seats = ['B001', 'B002'].flatMap((block) =>
+      Array.from({ length: 10 }, (_, i) => ({ block, seat: `S${String(i + 1).padStart(3, '0')}` })),
+    );
+    const [renewals, holds] = await Promise.all([
+      Promise.all(Array.from({ length: 5 }, () => renewOwnLease(w.lease(w.mum, w.hyd)))),
+      Promise.all(
+        seats.map((seat, i) =>
+          createSeatHold(w.booking(w.mum), {
+            holdId: `c${w.id}h${i}`,
+            eventId: w.eventId,
+            buyerId: `b${i}`,
+            seats: [seat],
+          }),
+        ),
+      ),
+    ]);
+    expect(renewals.every((r) => r.ok)).toBe(true);
+    expect(holds.every((h) => h.status === 'HELD')).toBe(true);
+
+    // A write is not started when less than the write budget is left on the lease.
+    const fence = await fenceStatus(ddb, table, w.mum);
+    w.clock.now = fence.validUntil - 1_000;
+    const late = await createSeatHold(w.booking(w.mum), {
+      holdId: `c${w.id}late`,
+      eventId: w.eventId,
+      buyerId: 'late',
+      seats: [{ block: 'B001', seat: 'S001' }],
+    }).catch((e) => e);
+    expect(code(late)).toBe('REGION_FENCED');
+  });
+
   it("a region refuses the other region's seats with a retryable NOT_OWNER (the API forwards)", async () => {
     const w = await world();
     await renewOwnLease(w.lease(w.mum, w.hyd));
