@@ -79,6 +79,9 @@ export class BookingService extends Construct {
       PEER_API_URL: `https://${config.domain.regionalApi(regionLabel(peer))}`,
       WITNESS_REGION: config.witness.region,
       WITNESS_TABLE: config.witness.tableName,
+      // Drill-only fault injection (services/booking/src/chaos.ts): a session deploy with
+      // SEATLOCK_CHAOS=1 turns it on; CI never sets it, so every push turns it off again.
+      ...(config.chaosEnabled ? { SEATLOCK_CHAOS: '1' } : {}),
     };
     // Log-group construct ids of the Sprint 1 functions are kept so CloudFormation
     // updates them in place instead of re-creating (their names are fixed).

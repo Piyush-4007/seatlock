@@ -1,5 +1,11 @@
-# Live region-kill drill (Sprint 5). Run from the repo root with the k6 runners deployed:
-#   .\chaos\drill.ps1 -Event kmd29111 -Name drill1
+# Live failure drills (Sprint 5). Run from the repo root with the k6 runners deployed:
+#   .\chaos\drill.ps1 -Event kmd29111 -Name drill1                       # region kill
+#   .\chaos\drill.ps1 -Event <id> -Name s1 -Fault witness                 # Mumbai's lease loop cut off from the witness
+#   .\chaos\drill.ps1 -Event <id> -Name s2 -Fault witness -ClockOffsetMs -30000       # + Mumbai clock 30 s behind
+#   .\chaos\drill.ps1 -Event <id> -Name s3 -Fault witness -LeaseClockOffsetMs 30000   # + lease host 30 s ahead of API host
+#   .\chaos\drill.ps1 -Event <id> -Name f1 -Fault fis                     # AWS FIS: pause replication into Mumbai 2 min
+#   .\chaos\drill.ps1 -Event <id> -Name r5 -Fault none -ReplicationLagMs 5000         # replication lag, both regions
+# -Fault witness / offsets / lag need a stack deployed with SEATLOCK_CHAOS=1 (src/chaos.ts).
 #
 # Timeline (seconds after the load starts; k6 starts ~20 s after run.ts does):
 #   0      buyers arrive at -BuyerRate/s, split across Mumbai and Hyderabad, with client failover
@@ -15,7 +21,11 @@ param(
   [string]$HoldFor = '230s',
   [int]$KillAt = 45,
   [int]$RestoreAt = 125,
-  [int]$Blocks = 60
+  [int]$Blocks = 60,
+  [ValidateSet('kill', 'witness', 'fis', 'none')][string]$Fault = 'kill',
+  [int]$ClockOffsetMs = 0,
+  [int]$LeaseClockOffsetMs = 0,
+  [int]$ReplicationLagMs = 0
 )
 $ErrorActionPreference = 'Stop'
 $root = (Get-Location).Path
@@ -38,6 +48,26 @@ foreach ($label in 'mum', 'hyd') {
   }
 }
 Write-Step 'PRE-FLIGHT ok: both regions ACTIVE on their own slots'
+# From here on, a native command writing to stderr must not abort the drill half-way
+# (PowerShell 5.1 turns 2>&1 stderr into errors; with 'Stop' that killed a drill mid-hand-back).
+$ErrorActionPreference = 'Continue'
+
+function Set-Chaos([string]$region, [switch]$blocked) {
+  $a = @('--filter', '@seatlock/chaos', 'set-chaos', '--region', $region)
+  if ($region -eq 'ap-south-1') {
+    # '--x=value' form: a negative value passed separately is read as an option name.
+    $a += @("--clock-offset=$ClockOffsetMs", "--lease-clock-offset=$LeaseClockOffsetMs")
+  }
+  $a += "--replication-lag=$ReplicationLagMs"
+  if ($blocked) { $a += '--witness-blocked' }
+  pnpm @a 2>&1 | Select-String 'CHAOS|Error' | ForEach-Object { Write-Step $_ }
+}
+$knobs = $ClockOffsetMs -ne 0 -or $LeaseClockOffsetMs -ne 0 -or $ReplicationLagMs -ne 0
+if ($knobs) {
+  Set-Chaos 'ap-south-1'
+  if ($ReplicationLagMs -ne 0) { Set-Chaos 'ap-south-2' }
+  Start-Sleep -Seconds 5 # let every function pick the knobs up (2 s cache)
+}
 
 $watcher = Start-Job -ScriptBlock {
   param($root, $name)
@@ -59,20 +89,43 @@ while (-not ((Receive-Job $load -Keep) -match 'k6 started')) { Start-Sleep -Seco
 $t0 = Get-Date
 Write-Step "LOAD STARTED event=$Event rate=$BuyerRate/s"
 
-while (((Get-Date) - $t0).TotalSeconds -lt $KillAt) { Start-Sleep -Milliseconds 200 }
-Write-Step 'KILL ap-south-1'
-pnpm --filter @seatlock/chaos kill-region --region ap-south-1 2>&1 | Select-String 'KILLED|concurrency|Error' | ForEach-Object { Write-Step $_ }
+if ($Fault -eq 'fis') {
+  # Real fault: AWS FIS pauses DynamoDB replication into Mumbai for 2 min (FIS isn't offered in Hyderabad) (Seatlock-Chaos).
+  # No takeover is expected (both regions stay healthy), so no restore / hand-back.
+  while (((Get-Date) - $t0).TotalSeconds -lt $KillAt) { Start-Sleep -Milliseconds 200 }
+  Write-Step 'KILL ap-south-1 replication (fault=fis)'
+  pnpm --filter @seatlock/chaos fis --region ap-south-1 2>&1 | Select-String 'FIS|Error' | ForEach-Object { Write-Step $_ }
+  Write-Step 'RESTORE ap-south-1 replication (FIS ended)'
+} elseif ($Fault -ne 'none') {
+  while (((Get-Date) - $t0).TotalSeconds -lt $KillAt) { Start-Sleep -Milliseconds 200 }
+  Write-Step "KILL ap-south-1 (fault=$Fault)"
+  if ($Fault -eq 'kill') {
+    pnpm --filter @seatlock/chaos kill-region --region ap-south-1 2>&1 | Select-String 'KILLED|concurrency|Error' | ForEach-Object { Write-Step $_ }
+  } else {
+    Set-Chaos 'ap-south-1' -blocked
+  }
 
-while (((Get-Date) - $t0).TotalSeconds -lt $RestoreAt) { Start-Sleep -Milliseconds 200 }
-Write-Step 'RESTORE ap-south-1'
-pnpm --filter @seatlock/chaos kill-region --region ap-south-1 --restore 2>&1 | Select-String 'RESTORED|Error' | ForEach-Object { Write-Step $_ }
+  while (((Get-Date) - $t0).TotalSeconds -lt $RestoreAt) { Start-Sleep -Milliseconds 200 }
+  Write-Step 'RESTORE ap-south-1'
+  if ($Fault -eq 'kill') {
+    pnpm --filter @seatlock/chaos kill-region --region ap-south-1 --restore 2>&1 | Select-String 'RESTORED|Error' | ForEach-Object { Write-Step $_ }
+  } else {
+    pnpm --filter @seatlock/chaos set-chaos --region ap-south-1 --clear 2>&1 | Select-String 'CHAOS|Error' | ForEach-Object { Write-Step $_ }
+    Start-Sleep -Seconds 3
+  }
 
-Write-Step 'HAND-BACK start'
-pnpm --filter @seatlock/booking hand-back --home ap-south-1 --holder ap-south-2 --timeout 300 2>&1 | ForEach-Object { Write-Step "hand-back $_" }
-Write-Step 'HAND-BACK end'
+  Write-Step 'HAND-BACK start'
+  pnpm --filter @seatlock/booking hand-back --home ap-south-1 --holder ap-south-2 --timeout 300 2>&1 | ForEach-Object { Write-Step "hand-back $_" }
+  Write-Step 'HAND-BACK end'
+}
 
 Wait-Job $load | Out-Null
 Receive-Job $load | Select-String -NotMatch '"k6 running"|waiting for SSM' | ForEach-Object { Add-Content -Path $log -Value $_; $_ }
 Stop-Job $watcher -ErrorAction SilentlyContinue
 Receive-Job $watcher | Select-Object -Last 3
+if ($knobs) {
+  foreach ($r in 'ap-south-1', 'ap-south-2') {
+    pnpm --filter @seatlock/chaos set-chaos --region $r --clear 2>&1 | Select-String 'CHAOS|Error' | ForEach-Object { Write-Step $_ }
+  }
+}
 Write-Step 'DRILL DONE'

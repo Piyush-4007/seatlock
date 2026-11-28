@@ -53,6 +53,8 @@ export const config = {
   },
   /** Max concurrent Lambda pollers per SQS consumer (webhook worker, gateway deliverer). */
   sqsMaxConcurrency: Number(process.env.SEATLOCK_SQS_CONCURRENCY ?? 2),
+  /** Drill-only fault injection (src/chaos.ts). Session deploys only; never set in CI. */
+  chaosEnabled: process.env.SEATLOCK_CHAOS === '1',
   github: {
     owner: 'Piyush-4007',
     repo: 'seatlock',

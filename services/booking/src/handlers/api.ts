@@ -19,6 +19,7 @@ import {
 import { createOrder, getOrder, type Order, type PaymentDeps } from '../payments/orders.js';
 import { paymentDepsFromEnv } from '../payments/runtime.js';
 import { makeDocClient } from '@seatlock/shared/ddb';
+import { refreshChaos } from '../chaos.js';
 import { fenceStatus, holdsSlot } from '../escrow/lease.js';
 import { joinQueue, queueStatus, type QueueDeps } from '../queue.js';
 
@@ -367,6 +368,7 @@ export async function handler(
   e: APIGatewayProxyEventV2,
 ): Promise<APIGatewayProxyStructuredResultV2> {
   try {
+    await refreshChaos(deps.ddb, deps.table, deps.region);
     return await route(e);
   } catch (err) {
     if (err instanceof AppError) {

@@ -4,6 +4,7 @@ import { AppError } from '@seatlock/shared/errors';
 import type { WebhookEvent } from '@seatlock/shared/gateway-types';
 import { emitMetrics } from '@seatlock/shared/metrics';
 import { handleWebhook } from '../payments/orders.js';
+import { refreshChaos } from '../chaos.js';
 import { paymentDepsFromEnv } from '../payments/runtime.js';
 
 const deps = paymentDepsFromEnv();
@@ -27,6 +28,7 @@ export const queueUrl = (arn: string) => {
  * and duplicates of one webhook are already safe concurrently (conditional writes).
  */
 export async function handler(e: SQSEvent): Promise<SQSBatchResponse> {
+  await refreshChaos(deps.ddb, deps.table, deps.region);
   const outcomes: Record<string, number> = {};
   const results = await Promise.all(
     e.Records.map(async (rec) => {

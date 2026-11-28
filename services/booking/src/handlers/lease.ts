@@ -1,4 +1,5 @@
 import { makeDocClient } from '@seatlock/shared/ddb';
+import { CHAOS_ENABLED, chaos, leaseNow, refreshChaos } from '../chaos.js';
 import { emitMetrics } from '@seatlock/shared/metrics';
 import {
   RENEW_EVERY_MS,
@@ -17,7 +18,7 @@ const deps: LeaseDeps = {
   witnessTable: process.env.WITNESS_TABLE ?? 'seatlock-witness',
   region: process.env.AWS_REGION ?? 'ap-south-1',
   peerRegion: process.env.PEER_REGION ?? 'ap-south-2',
-  now: () => Date.now(),
+  now: CHAOS_ENABLED ? leaseNow : () => Date.now(),
 };
 
 const SELF_HEALTH_URL = process.env.SELF_HEALTH_URL;
@@ -48,6 +49,15 @@ export async function handler(): Promise<{ armed: boolean; renewals: number; tak
   let probeFailures = 0;
   let unservedTicks = 0;
   while (Date.now() - start < 55_000) {
+    await refreshChaos(deps.ddb, deps.table, deps.region);
+    if (chaos().witnessBlocked) {
+      // Drill: this loop is cut off from the witness (API still serving). Renewals and
+      // peer watching fail as they would on a real partition; the fence lapses on its own.
+      failures++;
+      console.error(JSON.stringify({ msg: 'renew failed', err: 'CHAOS: witness blocked' }));
+      await new Promise((res) => setTimeout(res, 500));
+      continue;
+    }
     // Can this region actually sell? If not, don't renew (and don't take over the peer):
     // let the fence lapse so the healthy region takes my slot (ADR-0014).
     const gate = selfProbeGate(probeFailures, await probeSelf());

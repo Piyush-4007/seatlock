@@ -1,5 +1,6 @@
 import { emitMetrics } from '@seatlock/shared/metrics';
 import { reconcile } from '../payments/reconcile.js';
+import { refreshChaos } from '../chaos.js';
 import { paymentDepsFromEnv } from '../payments/runtime.js';
 
 const deps = paymentDepsFromEnv();
@@ -8,6 +9,7 @@ const deps = paymentDepsFromEnv();
 export async function handler(
   input: { fromMs?: number; toMs?: number; graceMs?: number; remediate?: boolean } = {},
 ) {
+  await refreshChaos(deps.ddb, deps.table, deps.region);
   const to = input.toMs ?? Date.now();
   const from = input.fromMs ?? to - 2 * 86_400_000;
   const r = await reconcile(deps, from, to, {

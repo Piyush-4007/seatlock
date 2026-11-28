@@ -13,6 +13,9 @@
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { gunzipSync } from 'node:zlib';
+import { GetCommand } from '@aws-sdk/lib-dynamodb';
+import { makeDocClient } from '@seatlock/shared/ddb';
+import { TABLE_NAME } from '@seatlock/shared/table';
 
 const { values } = parseArgs({ options: { name: { type: 'string' } } });
 const name = values.name;
@@ -96,6 +99,28 @@ const finals = ops.filter((o) => o.op === 'final') as (Op & { state?: string })[
 const states: Record<string, number> = {};
 for (const f of finals) states[f.state ?? 'NONE'] = (states[f.state ?? 'NONE'] ?? 0) + 1;
 
+// Seats that BOTH regions put on hold after the fault (the fence/takeover overlap), and
+// why refunded orders were refunded (read from the table: the client only sees the state).
+const holdersBySeat = new Map<string, Set<string>>();
+for (const o of holds)
+  if (o.at > kill && o.rg) {
+    const set = holdersBySeat.get(o.seat!) ?? new Set<string>();
+    set.add(o.rg);
+    holdersBySeat.set(o.seat!, set);
+  }
+const heldByBothAfterFault = [...holdersBySeat.values()].filter((x) => x.size > 1).length;
+const ddb = makeDocClient({ region: 'ap-south-2' });
+const refundReasons: Record<string, number> = {};
+for (const f of finals.filter((x) => x.state === 'REFUNDED' || x.state === 'REFUND_REQUESTED')) {
+  const id = (f as unknown as { order?: string }).order;
+  if (!id) continue;
+  const r = await ddb.send(
+    new GetCommand({ TableName: TABLE_NAME, Key: { pk: `ORDER#${id}`, sk: 'META' } }),
+  );
+  const why = (r.Item?.refund_reason as string | undefined) ?? 'unknown';
+  refundReasons[why] = (refundReasons[why] ?? 0) + 1;
+}
+
 const s = (t: number | undefined) =>
   t === undefined || !Number.isFinite(t) ? null : Math.round((t - kill) / 100) / 10;
 const report = {
@@ -114,6 +139,8 @@ const report = {
   },
   mumbaiBlocks: mumBlocks.size,
   orders: states,
+  refundReasons,
+  seatsHeldByBothRegionsAfterFault: heldByBothAfterFault,
 };
 writeFileSync(new URL(`${name}-report.json`, here), JSON.stringify(report, null, 2));
 console.log(JSON.stringify(report, null, 2));

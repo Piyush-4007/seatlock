@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { makeDocClient } from '@seatlock/shared/ddb';
 import { gatewayKeys, getSecret } from '@seatlock/shared/secrets';
 import { deriveKey } from '@seatlock/shared/webhook';
+import { CHAOS_ENABLED, chaos, regionNow } from '../chaos.js';
 import { holdsSlot } from '../escrow/lease.js';
 import { httpGateway } from './gateway-client.js';
 import { settleBeforeRelease, type PaymentDeps, type RefundRequest } from './orders.js';
@@ -24,7 +25,7 @@ export function paymentDepsFromEnv(webhookUrl = process.env.WEBHOOK_URL ?? ''): 
     ddb: makeDocClient({ region: process.env.AWS_REGION }),
     table: process.env.TABLE_NAME ?? 'seatlock',
     region: process.env.AWS_REGION ?? 'ap-south-1',
-    now: () => Date.now(),
+    now: CHAOS_ENABLED ? regionNow : () => Date.now(),
     holdTtlMs: Number(process.env.HOLD_TTL_SECONDS ?? '300') * 1000,
     gateway: httpGateway(
       process.env.GATEWAY_URL ?? '',
@@ -62,6 +63,7 @@ export function paymentDepsFromEnv(webhookUrl = process.env.WEBHOOK_URL ?? ''): 
       ownSlotMine: () => holdsSlot({ witness, witnessTable, region: deps.region }, deps.region),
     };
   }
+  if (CHAOS_ENABLED) deps.simulatedReplicationLagMs = () => chaos().replicationLagMs;
   deps.beforeRelease = (hold) => settleBeforeRelease(deps, hold);
   return deps;
 }

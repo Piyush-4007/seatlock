@@ -1,4 +1,5 @@
 import { emitMetrics } from '@seatlock/shared/metrics';
+import { refreshChaos } from '../chaos.js';
 import { paymentDepsFromEnv } from '../payments/runtime.js';
 import { sweepExpired } from '../sweeper.js';
 
@@ -7,6 +8,7 @@ const deps = paymentDepsFromEnv();
 
 /** Invoked every minute by EventBridge Scheduler. */
 export async function handler(): Promise<{ released: number; errors: number }> {
+  await refreshChaos(deps.ddb, deps.table, deps.region);
   const r = await sweepExpired(deps);
   // After a takeover the survivor also sweeps the lost region's expired holds.
   if (deps.peer && (await deps.peer.heldByMe().catch(() => false))) {
