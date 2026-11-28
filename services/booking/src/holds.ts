@@ -372,6 +372,42 @@ export async function createSeatHold(d: BookingDeps, req: SeatHoldRequest): Prom
     expiresAt: now + d.holdTtlMs,
   };
 
+  const useFence = d.fencing === true && !naive;
+  if (useFence) await assertFence(d);
+
+  // Cheap pre-check (eventually consistent read, 0.5 RCU) so a buyer picking a seat that
+  // is already taken costs no transaction. A transaction cancelled on a failed condition
+  // still bills ~2 WCU per item (plus replication); in the Sprint 4 storms ~35k such
+  // attempts per sale pushed the table into throttling. The transaction below still
+  // decides: a stale "AVAILABLE" just fails there as before.
+  const epoch1 = hold.seats.filter((s) => s.epoch === 1);
+  const seen = await Promise.all(
+    epoch1.map((s) =>
+      d.ddb.send(
+        new GetCommand({
+          TableName: d.table,
+          Key: { pk: seatPk(req.eventId, s.block), sk: seatSk(s.seat, 1) },
+          ProjectionExpression: '#st',
+          ExpressionAttributeNames: { '#st': 'status' },
+        }),
+      ),
+    ),
+  );
+  const takenNow = epoch1.filter((_, i) => seen[i]!.Item?.status !== 'AVAILABLE');
+  if (takenNow.length > 0) {
+    // A retry of a hold that already succeeded sees its own seats taken: answer as before.
+    if (await getHold(d, hold.holdId)) {
+      return existingSameHold(d, hold.holdId, {
+        buyerId: req.buyerId,
+        eventId: req.eventId,
+        seats: req.seats,
+      });
+    }
+    throw new AppError(409, 'SEAT_UNAVAILABLE', 'Some seats are not available', {
+      seats: takenNow.map(({ block, seat }) => ({ block, seat })),
+    });
+  }
+
   // Seat writes. Epoch 1 records exist from event creation; after a takeover the first
   // write at the new epoch copies the newest older state forward (expired holds = free).
   const seatWrites: TxItem[] = [];
@@ -431,8 +467,6 @@ export async function createSeatHold(d: BookingDeps, req: SeatHoldRequest): Prom
     }
   }
 
-  const useFence = d.fencing === true && !naive;
-  if (useFence) await assertFence(d);
   const items: TxItem[] = [
     ...(naive ? [] : owners.map((o) => ownershipCheck(d, req.eventId, o))),
     ...seatWrites,

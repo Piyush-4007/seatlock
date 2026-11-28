@@ -9,6 +9,8 @@ export const K6_VERSION = 'v2.4.0';
 
 export interface LoadRunnerStackProps extends StackProps {
   runners: number;
+  /** Start placing runners at this AZ index (dodge a zone that is out of capacity). */
+  azOffset?: number;
 }
 
 /**
@@ -98,7 +100,7 @@ export class LoadRunnerStack extends Stack {
           launchTemplateId: template.launchTemplateId!,
           version: template.latestVersionNumber,
         },
-        subnetId: subnets[i % subnets.length]!.subnetId,
+        subnetId: subnets[(i + (props.azOffset ?? 0)) % subnets.length]!.subnetId,
       });
       Tags.of(inst).add('seatlock-role', 'k6-runner');
       Tags.of(inst).add('Name', `seatlock-k6-${i}`);

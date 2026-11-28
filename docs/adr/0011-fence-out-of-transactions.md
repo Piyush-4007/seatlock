@@ -20,7 +20,7 @@ The protocol model (ADR-0010) already models fencing as "a region stops writing 
 
 ## Consequences
 
-- ✅ Re-run: 5/5 escrow runs, 997–1,000 tickets, 0 double sales; G9 1,000/1,000 (docs/results.md, Sprint 4).
+- ✅ Re-run: 5/5 escrow runs, 0 double sales (final build: exactly 1,000 in every run; docs/results.md, Sprint 4).
 - ✅ No hot item in seat transactions; transactions are 1 item smaller.
 - ⚠️ A write must finish within 1.5 s of its check. SDK retries can stretch this; the 7 s gap between self-fence (13 s) and takeover (20 s) covers it.
 - ⚠️ One extra read per write path, at most once a second per container.

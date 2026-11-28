@@ -376,6 +376,15 @@ export async function handler(
         err.retryable ? { 'retry-after': '1' } : {},
       );
     }
+    if (isTransientAwsError(err)) {
+      // DynamoDB throttling / transient faults: the request did nothing durable (the
+      // idempotency record is cleared), so the client may simply retry.
+      return json(
+        503,
+        { error: { code: 'BUSY', message: 'Busy; retry shortly' } },
+        { 'retry-after': '1' },
+      );
+    }
     if (err instanceof z.ZodError) {
       return json(400, {
         error: { code: 'VALIDATION', message: 'Invalid request', details: err.issues },
@@ -391,4 +400,20 @@ export async function handler(
     );
     return json(500, { error: { code: 'INTERNAL', message: 'Internal error' } });
   }
+}
+
+const TRANSIENT = new Set([
+  'ThrottlingException',
+  'ProvisionedThroughputExceededException',
+  'RequestLimitExceeded',
+  'TransactionConflictException',
+  'TransactionInProgressException',
+  'InternalServerError',
+  'ServiceUnavailable',
+]);
+
+/** AWS SDK errors that mean "nothing happened, try again", not a bug. */
+export function isTransientAwsError(err: unknown): boolean {
+  const name = (err as { name?: string } | null)?.name;
+  return typeof name === 'string' && TRANSIENT.has(name);
 }

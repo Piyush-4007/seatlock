@@ -182,11 +182,18 @@ const fairness =
     : null;
 
 // ---- CloudWatch: DynamoDB throttling during the run ---------------------------------------
-const cw = new CloudWatchClient({ region: v.region });
-const metric = async (ns: string, name: string, dims: { Name: string; Value: string }[]) => {
+// DynamoDB metrics reach CloudWatch 1-3 min late. Reading them right after the run used to
+// report 0 throttles while tens of thousands had happened (Sprint 4). So: read every replica
+// region, wait until the run's last minute is published, and report null if it never is.
+const metric = async (
+  region: string,
+  name: string,
+  dims: { Name: string; Value: string }[],
+): Promise<{ sum: number; lastAt: number }> => {
+  const cw = new CloudWatchClient({ region });
   const r = await cw.send(
     new GetMetricStatisticsCommand({
-      Namespace: ns,
+      Namespace: 'AWS/DynamoDB',
       MetricName: name,
       Dimensions: dims,
       StartTime: new Date(t0 - 60_000),
@@ -195,17 +202,41 @@ const metric = async (ns: string, name: string, dims: { Name: string; Value: str
       Statistics: ['Sum'],
     }),
   );
-  return (r.Datapoints ?? []).reduce((s, d) => s + (d.Sum ?? 0), 0);
+  const dp = r.Datapoints ?? [];
+  return {
+    sum: dp.reduce((s, d) => s + (d.Sum ?? 0), 0),
+    lastAt: Math.max(0, ...dp.map((d) => d.Timestamp?.getTime() ?? 0)),
+  };
 };
-const ddbThrottles = {
-  writeThrottleEvents: await metric('AWS/DynamoDB', 'WriteThrottleEvents', [
-    { Name: 'TableName', Value: v.table! },
-  ]),
-  throttledUpdateItem: await metric('AWS/DynamoDB', 'ThrottledRequests', [
-    { Name: 'TableName', Value: v.table! },
-    { Name: 'Operation', Value: 'UpdateItem' },
-  ]),
-};
+const throttleRegions = ['ap-south-1', 'ap-south-2'];
+async function readThrottles() {
+  const table = [{ Name: 'TableName', Value: v.table! }];
+  const out = { writeThrottleEvents: 0, throttledTransactWrites: 0, published: true };
+  for (const region of throttleRegions) {
+    // The table writes every minute of a run, so its last datapoint shows how far CW has got.
+    const wcu = await metric(region, 'ConsumedWriteCapacityUnits', table);
+    if (wcu.lastAt < t1 - 60_000) out.published = false;
+    out.writeThrottleEvents += (await metric(region, 'WriteThrottleEvents', table)).sum;
+    out.throttledTransactWrites += (
+      await metric(region, 'ThrottledRequests', [
+        ...table,
+        { Name: 'Operation', Value: 'TransactWriteItems' },
+      ])
+    ).sum;
+  }
+  return out;
+}
+let throttles = await readThrottles();
+for (let i = 0; i < 6 && !throttles.published; i++) {
+  await new Promise((res) => setTimeout(res, 30_000));
+  throttles = await readThrottles();
+}
+const ddbThrottles = throttles.published
+  ? {
+      writeThrottleEvents: throttles.writeThrottleEvents,
+      throttledTransactWrites: throttles.throttledTransactWrites,
+    }
+  : { writeThrottleEvents: null, throttledTransactWrites: null }; // CloudWatch not caught up
 
 const funnel = {
   buyersJoined: ops.filter((o) => o.op === 'join' && o.s === 201).length,

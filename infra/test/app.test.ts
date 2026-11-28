@@ -162,7 +162,7 @@ describe('regional stacks', () => {
     mum.hasResourceProperties('AWS::SQS::Queue', {
       QueueName: 'seatlock-mum-webhooks',
       SqsManagedSseEnabled: true,
-      RedrivePolicy: Match.objectLike({ maxReceiveCount: 5 }),
+      RedrivePolicy: Match.objectLike({ maxReceiveCount: 20 }),
     });
     mum.hasResourceProperties('AWS::SQS::QueuePolicy', {
       PolicyDocument: {

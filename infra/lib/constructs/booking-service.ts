@@ -56,7 +56,15 @@ export class BookingService extends Construct {
       config.secrets.tickets,
     );
 
-    const { queue: webhookQueue } = queueWithDlq(this, 'Webhooks', `seatlock-${label}-webhooks`);
+    // 20 receives: a confirm waiting on cross-region replication is retried every ~2 s
+    // (each try waits up to 8 s), so ~3 min before the DLQ. Storms saw 20-40 s replication spikes.
+    const { queue: webhookQueue } = queueWithDlq(
+      this,
+      'Webhooks',
+      `seatlock-${label}-webhooks`,
+      undefined,
+      20,
+    );
 
     const baseEnv = {
       TABLE_NAME: config.tableName,

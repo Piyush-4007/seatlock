@@ -74,6 +74,7 @@ export function buildApp(app: App, opts: BuildOptions = {}) {
     env: { account: config.account, region: config.primaryRegion },
     description: 'Seatlock: TEST-ONLY k6 spot load generators (destroy after each session)',
     runners: Number(app.node.tryGetContext('runners') ?? 3),
+    azOffset: Number(app.node.tryGetContext('azOffset') ?? 0),
   });
   loadRunners.addDependency(data);
 

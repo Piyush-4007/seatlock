@@ -108,42 +108,46 @@ Unadmitted and forged booking calls → **401 at the edge** (no Lambda invoked);
 
 ## Sprint 4: two regions + escrow (Mumbai + Hyderabad), 28 Nov 2026
 
-**Setup:** the same 3 × c7g.xlarge Spot k6 runners. Each run: 6,222 buyers (0 → 250 journeys/s in 10 s, held 20 s) on a **1,000-seat** event, 50/50 block ownership, split evenly across `api-mum` and `api-hyd` unless noted. Session-only limits as in Sprint 3. Driver: `loadtest/storms.ps1`.
+**Setup:** the same 3 × c7g.xlarge Spot k6 runners. Each run: 6,222 buyers (0 → 250 journeys/s in 10 s, held 20 s) on a **1,000-seat** event, 50/50 block ownership, split evenly across `api-mum` and `api-hyd` unless noted. Session-only limits as in Sprint 3. Driver: `loadtest/storms.ps1` (final set: tag 2817).
 
-### Result
+### Result (final build)
 
-| Run                                   | Consistency | Tickets confirmed             | Seats sold twice            | G1 / G2 / DB |
-| ------------------------------------- | ----------- | ----------------------------- | --------------------------- | ------------ |
-| **B2-1** (baseline)                   | naive       | **1,063**                     | **≥ 20** (checker lists 20) | ❌ ❌ ✅     |
-| **B2-2** (baseline)                   | naive       | **1,084**                     | **≥ 20**                    | ❌ ❌ ✅     |
-| **B4-1 … B4-5**                       | escrow      | 997 / 999 / 997 / 1,000 / 998 | **0** in all 5              | ✅ ✅ ✅     |
-| **G9-a**: 90 % of buyers in Hyderabad | escrow, GA  | **1,000**                     | 0                           | ✅ ✅ ✅     |
-| **G9-b**: 100 % in Hyderabad          | escrow, GA  | **1,000**                     | 0                           | ✅ ✅ ✅     |
+| Run                                   | Consistency | Tickets confirmed  | Seats sold twice | Time to ticket p50 / p99 | G1 / G2 / DB |
+| ------------------------------------- | ----------- | ------------------ | ---------------- | ------------------------ | ------------ |
+| **B2-1** (baseline)                   | naive       | **1,078**          | **≥ 20** ¹       | 2.4 / 5.1 s              | ❌ ❌ ✅     |
+| **B2-2** (baseline)                   | naive       | **1,098**          | **≥ 20** ¹       | 2.3 / 2.6 s              | ❌ ❌ ✅     |
+| **B4-1 … B4-5**                       | escrow      | **1,000** in all 5 | **0** in all 5   | 4.4–4.7 / 8.4–10.5 s     | ✅ ✅ ✅     |
+| **G9-a**: 90 % of buyers in Hyderabad | escrow, GA  | **1,000**          | 0                | 6.4 / 10.8 s             | ✅ ✅ ✅     |
+| **G9-b**: 100 % in Hyderabad          | escrow, GA  | **1,000**          | 0                | 6.5 / 10.7 s             | ✅ ✅ ✅     |
 
-- **Naive oversells.** With each region writing seats from its own replica, 63 and 84 extra tickets were confirmed for seats the other region had already sold: the bug escrow exists to prevent.
-- **Escrow: zero double sales in 5 of 5 runs.** The missing 0–3 tickets per run are buyers who paid after their hold expired. They were refunded (`HOLD_NOT_AVAILABLE`, the Sprint 2 rule) and their seats freed after the run ended.
+¹ The checker lists at most 20 examples; 78 and 98 extra tickets were confirmed.
+
+- **Naive oversells.** Each region writes seats from its own replica, so 78 and 98 tickets were confirmed for seats the other region had already sold: the bug escrow exists to prevent.
+- **Escrow: exactly 1,000, zero double sales, 5 of 5 runs.** Every sale sold out within the 30 s load window, with 0 DynamoDB throttles and no 500s.
 - **G9: no stranded inventory.** Hyderabad owned half the stock but got 90–100 % of the demand. It sold its half, then forwarded to Mumbai, and the sale still closed at exactly 1,000.
+- **The price of correctness is ~2 s per buyer** (4.5 s vs 2.3 s at p50): replicate-before-confirm waits for the other region to see the sale (replication: 0.25 s average, 1.2 s max in these runs).
 
-| Metric (escrow seated, 5 runs)      | Value                                     |
-| ----------------------------------- | ----------------------------------------- |
-| Hold p50 / p99                      | 74–77 / 753–1,255 ms (naive: 45 / 93–324) |
-| Order p50 / p99                     | 97–109 / 262–1,018 ms                     |
-| Time to ticket p50                  | 40–47 s (naive: 2.3 s)                    |
-| Sale window (first hold → sold out) | 86–103 s (naive: 30 s)                    |
+| Metric (escrow seated, 5 runs) | Value                                         |
+| ------------------------------ | --------------------------------------------- |
+| Hold p50 / p99                 | 60–66 / 123–220 ms (naive: 35–37 / 72–101 ms) |
+| DynamoDB write throttles       | 0 (both regions, CloudWatch)                  |
+| Cross-region replication       | 0.23–0.25 s average, 1.16 s max               |
 
-The price of correctness is speed on the last seats. Naive buyers "find" free seats in their own replica that are really gone; escrow buyers must keep trying (29–37 k `SEAT_UNAVAILABLE` per run on random picks) and half of their holds are forwarded to the owning region.
+### Three bugs the storms found, in order
 
-### The bug the storms found (fixed, ADR-0011)
+Each storm set exposed the next bottleneck. All three are fixed; the table above is the build with all three fixes.
 
-The first escrow storm (B4 on the first set of events) collapsed: 435, then 79, then 0 tickets, with `REGION_FENCED` and 500s. Nothing was sold twice, but selling stopped.
+**1. Shared fence item → both regions fenced (ADR-0011).** The first escrow storm sold 435, then 79, then 0 tickets. Every seat transaction carried a `ConditionCheck` on the single `FENCE#<region>` item, so under load transactions conflicted with each other, and the lease Lambda's fence write failed with `TransactionConflictException`. That error ended the lease loop, renewals stopped, each region took over the other (`staleMs` 42,733 and 20,524) and both fenced. Nothing was sold twice, but selling stopped. _Fix:_ check the fence on the region's own clock before each write (what the protocol model verifies) and keep the lease loop alive on errors.
 
-1. Every seat transaction carried a `ConditionCheck` on the single `FENCE#<region>` item. Under load that one item was always part of some transaction, so transactions **conflicted with each other** (the 500s) and the lease Lambda's fence write failed with `TransactionConflictException`.
-2. That exception escaped the lease loop and ended the invocation. Renewals stopped for up to a minute, each region saw the other's lease go stale and **took it over** (`staleMs` 42,733 and 20,524), and both ended up fenced.
+**2. Confirms processed one at a time → 45 s to a ticket.** With fix 1, the five escrow runs sold 997–1,000 with 0 double sales, but the median buyer waited **40–47 s** (naive: 2.3 s). Order timestamps showed where: 36 s median from order to payment-processed, not in seat picking. The webhook worker handled its batch of 10 one after another, each waiting ~1 s for cross-region replication, with 10 workers per region: about 10 confirms/s per region. Batches that hit a replication spike ran past the 30 s Lambda timeout and waited for the 60 s SQS redelivery (p99 ~ 70 s). _Fix:_ process a batch in parallel; a confirm still waiting on replication is retried after 2 s (`ChangeMessageVisibility`) instead of 60 s; 20 receives before the DLQ.
 
-**Fix:** check the fence on the region's own clock _before_ each write (≥ 1.5 s of lease left, cached ≤ 1 s per Lambda), which is exactly what the protocol model verifies, and keep the lease loop alive on any error (retry in 0.5 s). New regression test: 20 concurrent holds plus 5 concurrent renewals, all succeed. Re-run: the table above.
+**3. Failed seat attempts burned the table's write capacity.** Buyers pick random seats, so ~35,000 hold attempts per sale find the seat taken. Each one was a full transaction (block ownership check + seat + hold + nonce), and a cancelled transaction is still billed ~2 WCU per item, then replicated. Both tables averaged ~3,800–4,300 WCU/s over each storm minute, with 6,000–20,000 write throttles per minute, surfacing as `500 INTERNAL` on holds, and the replication backlog grew to 20–40 s. _Fix:_ an eventually consistent read of the seat first (a stale read can only cause a harmless failed transaction, as before), and DynamoDB throttling mapped to a retryable `503 BUSY` instead of 500.
+
+**Also fixed: the checker said "0 throttles" while there were thousands.** DynamoDB metrics reach CloudWatch 1–3 min late, and the checker read them immediately, in one region only. It now reads both regions, waits until the run's last minute is published, and reports `null` rather than a false 0. Re-checking a bug-3 run now shows 19,140 write throttles.
 
 ### Honest caveats
 
-- **Takeover was not exercised under load** in these runs (both regions stayed healthy). Region-kill drills are Sprint 5.
-- 6–84 holds per escrow run still return `500 INTERNAL` (seat-level transaction conflicts surfacing as 500 rather than a retryable 409). They are retried by buyers and never break G1/G2, but should become 409s.
+- **Takeover was not exercised under load** (both regions stayed healthy). Region-kill drills are Sprint 5.
+- **Not built in Sprint 4, moved to Sprint 5:** the **B1** (single-region) and **B3** (MRSC Mumbai + Singapore) baselines, the rebalancer (forwarding already gives G9 = 1,000 without it), and handing a slot back after recovery.
+- B2 is a per-event `NAIVE` mode on the same table, not a separate stack: same code path minus ownership checks, fencing and replicate-before-confirm.
 - The model is an executable spec; the deployed code is tested separately (11 DynamoDB Local escrow tests) and by these storms.
