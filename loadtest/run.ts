@@ -51,6 +51,9 @@ const { values: v } = parseArgs({
     bases: { type: 'string' },
     mode: { type: 'string', default: 'SEATED' },
     gw: { type: 'string' },
+    /** k6 script to run (baseline B3 uses k6/b3.js) and the checker to run after. */
+    script: { type: 'string', default: 'k6/spike.js' },
+    checker: { type: 'string', default: 'check.ts' },
     /** Clients switch to the other base on no answer / 5xx (region-kill drills). */
     failover: { type: 'boolean', default: false },
   },
@@ -98,7 +101,7 @@ await s3.send(
   new PutObjectCommand({
     Bucket: bucket,
     Key: `${prefix}/spike.js`,
-    Body: readFileSync(path.join(here, 'k6/spike.js')),
+    Body: readFileSync(path.join(here, v.script!)), // stored as spike.js: the runner command is fixed
   }),
 );
 const meta = { runId, ...v, runners: ids.length, startedAt: Date.now() };
@@ -198,7 +201,7 @@ const check = spawnSync(
   process.execPath,
   [
     path.join(here, 'node_modules', 'tsx', 'dist', 'cli.mjs'),
-    path.join(here, 'check.ts'),
+    path.join(here, v.checker!),
     '--dir',
     outDir,
     '--event',

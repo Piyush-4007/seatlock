@@ -174,17 +174,22 @@ export const fenced = () =>
     true,
   );
 
-/** Event consistency mode: ESCROW (default) or NAIVE (baseline B2, built to oversell). */
-const modeCache = new Map<string, { naive: boolean; at: number }>();
-export async function isNaiveEvent(d: BookingDeps, eventId: string): Promise<boolean> {
+export type Consistency = 'ESCROW' | 'NAIVE' | 'SINGLE';
+/** Event consistency mode: ESCROW (default), NAIVE (baseline B2) or SINGLE (baseline B1). */
+const modeCache = new Map<string, { mode: Consistency; at: number }>();
+export async function eventConsistency(d: BookingDeps, eventId: string): Promise<Consistency> {
   const hit = modeCache.get(eventId);
-  if (hit && d.now() - hit.at < 30_000) return hit.naive;
+  if (hit && d.now() - hit.at < 30_000) return hit.mode;
   const r = await d.ddb.send(
     new GetCommand({ TableName: d.table, Key: { pk: eventPk(eventId), sk: META } }),
   );
-  const naive = r.Item?.consistency === 'NAIVE';
-  modeCache.set(eventId, { naive, at: d.now() });
-  return naive;
+  const c = r.Item?.consistency;
+  const mode: Consistency = c === 'NAIVE' || c === 'SINGLE' ? c : 'ESCROW';
+  modeCache.set(eventId, { mode, at: d.now() });
+  return mode;
+}
+export async function isNaiveEvent(d: BookingDeps, eventId: string): Promise<boolean> {
+  return (await eventConsistency(d, eventId)) === 'NAIVE';
 }
 
 /** Newest seat record of any epoch (lazy copy-forward after a takeover, design §5.5). */

@@ -232,12 +232,12 @@ describe('regional stacks', () => {
 describe('cdk-nag (AwsSolutions)', () => {
   it('reports no unsuppressed errors on any stack', () => {
     const app = newApp();
-    const { bootstrap, data, gateway, regional, edge, loadRunners } = buildApp(app, {
+    const { bootstrap, data, gateway, regional, edge, loadRunners, chaos, b3 } = buildApp(app, {
       version: 'test',
       nag: false,
     });
     Aspects.of(app).add(new AwsSolutionsChecks());
-    for (const stack of [bootstrap, data, gateway, ...regional, edge, loadRunners]) {
+    for (const stack of [bootstrap, data, gateway, ...regional, edge, loadRunners, chaos, b3]) {
       const errors = Annotations.fromStack(stack).findError(
         '*',
         Match.stringLikeRegexp('AwsSolutions-.*'),

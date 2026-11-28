@@ -24,8 +24,12 @@ export interface CreateEventInput {
   admitRate?: number;
   admitBurst?: number;
   admissionTtlS?: number;
-  /** ESCROW (Seatlock, default) or NAIVE (baseline B2: any region writes any seat). */
-  consistency?: 'ESCROW' | 'NAIVE';
+  /**
+   * ESCROW (Seatlock, default), NAIVE (baseline B2: any region writes any seat) or SINGLE
+   * (baseline B1: one primary region owns every block and confirms without waiting for
+   * the other region; the other region is an async standby).
+   */
+  consistency?: 'ESCROW' | 'NAIVE' | 'SINGLE';
 }
 
 export interface EventLayout {

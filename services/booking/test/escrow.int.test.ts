@@ -8,6 +8,7 @@ import { GetCommand, PutCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { makeDocClient, type Doc } from '@seatlock/shared/ddb';
 import { AppError } from '@seatlock/shared/errors';
+import { seatPk, seatSk } from '@seatlock/shared/keys';
 import { localTableInput } from '@seatlock/shared/table';
 import * as gw from '@seatlock/mock-gateway/gateway';
 import {
@@ -16,6 +17,7 @@ import {
   RENEW_EVERY_MS,
   WATCH_GAP_MS,
   TAKEOVER_MARGIN_MS,
+  adoptSlotBlocks,
   armEvent,
   fenceStatus,
   renewOwnLease,
@@ -78,7 +80,7 @@ suite('escrow protocol on DynamoDB Local', () => {
   afterAll(async () => drop());
 
   /** A fresh two-region world: own witness namespace via unique region names per test. */
-  async function world(opts: { naive?: boolean } = {}) {
+  async function world(opts: { naive?: boolean; single?: boolean } = {}) {
     const id = ++n;
     const clock = { now: Date.UTC(2026, 11, 1, 10) + id * 86_400_000 };
     const mum = `${MUM}-t${id}`;
@@ -93,6 +95,7 @@ suite('escrow protocol on DynamoDB Local', () => {
       blockSize: 10,
       ownerFor: (i) => (i < 2 ? mum : hyd),
       ...(opts.naive ? { consistency: 'NAIVE' as const } : {}),
+      ...(opts.single ? { consistency: 'SINGLE' as const } : {}),
     });
     await armEvent(ddb, table, eventId, clock.now + 3_600_000);
     const lease = (region: string, peerRegion: string): LeaseDeps => ({
@@ -414,6 +417,76 @@ suite('escrow protocol on DynamoDB Local', () => {
     expect((await handBack({ ...m, peerDdb: ddb }, w.hyd)).phase).toBe('NOT_HOLDER');
   });
 
+  it('hand-back racing a still-running adoption: neither undoes the other (Sprint 5 drill)', async () => {
+    const w = await world();
+    const m = w.lease(w.mum, w.hyd);
+    const h = w.lease(w.hyd, w.mum);
+    await renewOwnLease(m);
+    await renewOwnLease(h);
+    const t = await silenceUntilTakeover(w.clock, m);
+    expect(t).toMatchObject({ action: 'TOOK_OVER', blocks: 2 });
+    const takeoverEpoch = (t as { epoch: number }).epoch;
+    // Operator starts the hand-back while the takeover's adoption is (still) running.
+    expect((await handBack({ ...m, peerDdb: ddb }, w.hyd)).phase).toBe('RETURNED_BLOCKS');
+    expect(await adoptSlotBlocks(m, w.hyd, takeoverEpoch)).toBe(0); // must not re-take them
+    // The returned blocks are HANDBACK items stamped with the takeover's slot epoch.
+    const heads = await ddb.send(
+      new QueryCommand({
+        TableName: table,
+        KeyConditionExpression: 'pk = :pk AND begins_with(sk, :b)',
+        ExpressionAttributeValues: { ':pk': `EVENT#${w.eventId}`, ':b': 'BLOCK#B003#E#' },
+      }),
+    );
+    expect(heads.Items!.map((i) => i.reason)).toContain('HANDBACK');
+    expect((await handBack({ ...m, peerDdb: ddb }, w.hyd)).phase).toBe('DONE');
+    // A LATER takeover of the same slot adopts the handed-back blocks as usual.
+    expect(await adoptSlotBlocks(m, w.hyd, takeoverEpoch + 2)).toBe(2);
+  });
+
+  it('hand-back waits until my OWN sold seats are at the peer, not just the returned blocks (ADR-0016)', async () => {
+    const w = await world();
+    const m = w.lease(w.mum, w.hyd);
+    const h = w.lease(w.hyd, w.mum);
+    await renewOwnLease(m);
+    await renewOwnLease(h);
+    expect((await silenceUntilTakeover(w.clock, m)).action).toBe('TOOK_OVER');
+    // While Hyderabad was down, Mumbai sold one of its OWN seats (e.g. confirmed DEGRADED).
+    const ownSeatPk = seatPk(w.eventId, 'B001');
+    await ddb.send(
+      new PutCommand({
+        TableName: table,
+        Item: {
+          pk: ownSeatPk,
+          sk: seatSk('S009', 1),
+          type: 'SEAT',
+          status: 'SOLD',
+          order_id: 'o-degraded',
+        },
+      }),
+    );
+    // Hyderabad's replica has everything except that sale.
+    const lagging = {
+      send: (cmd: { input: { ExpressionAttributeValues?: Record<string, unknown> } }) =>
+        cmd.input.ExpressionAttributeValues?.[':pk'] === ownSeatPk
+          ? Promise.resolve({ Items: [] })
+          : ddb.send(cmd as never),
+    } as unknown as Doc;
+    const hb = { ...m, peerDdb: lagging, drainDelayMs: 0 };
+    expect((await handBack(hb, w.hyd)).phase).toBe('RETURNED_BLOCKS');
+    const wait = await handBack(hb, w.hyd);
+    expect(wait).toMatchObject({ phase: 'WAITING_FOR_REPLICATION' });
+    expect((wait as { example: string }).example).toContain('my SOLD not at peer');
+    // The sale arrives: the slot goes back.
+    expect((await handBack({ ...m, peerDdb: ddb, drainDelayMs: 0 }, w.hyd)).phase).toBe('DONE');
+  });
+
+  it('adoption ignores events whose sale window has ended', async () => {
+    const w = await world();
+    const m = w.lease(w.mum, w.hyd);
+    w.clock.now += 3_600_001; // the world's event was armed for 1 h
+    expect(await adoptSlotBlocks(m, w.hyd, 99)).toBe(0);
+  });
+
   it('release never touches a seat record from an older epoch', async () => {
     const w = await world();
     const m = w.lease(w.mum, w.hyd);
@@ -442,8 +515,8 @@ suite('escrow protocol on DynamoDB Local', () => {
   });
 
   describe('replicate-before-confirm', () => {
-    async function paidOrder(peerTable: string, heldByMe = false) {
-      const w = await world();
+    async function paidOrder(peerTable: string, heldByMe = false, single = false) {
+      const w = await world({ single });
       await renewOwnLease(w.lease(w.mum, w.hyd));
       const pw = paymentWorld(ddb, table, gwTable, { region: w.mum, startMs: w.clock.now });
       pw.clock.now = w.clock.now;
@@ -498,6 +571,28 @@ suite('escrow protocol on DynamoDB Local', () => {
       const err = await handleWebhook(d, evts[0]!.event).catch((e) => e);
       expect(code(err)).toBe('CONFIRM_PENDING_REPLICATION');
       expect((await getOrder(d, order.orderId))!.state).toBe('CONFIRMING');
+    });
+
+    it('replication-delay drill hook: pending while the simulated lag lasts, then CONFIRMED', async () => {
+      const { w, d, pw, order } = await paidOrder(table);
+      d.simulatedReplicationLagMs = () => 5_000;
+      const evts = pw.outbox.splice(0);
+      const err = await handleWebhook(d, evts[0]!.event).catch((e) => e);
+      expect(code(err)).toBe('CONFIRM_PENDING_REPLICATION');
+      expect((await getOrder(d, order.orderId))!.state).toBe('CONFIRMING');
+      w.clock.now += 5_000; // the lag has passed: the retry sees the peer replica
+      await handleWebhook(d, evts[0]!.event);
+      expect((await getOrder(d, order.orderId))!.state).toBe('CONFIRMED');
+    });
+
+    it('baseline B1 (SINGLE): confirmed at once, without waiting for the other region', async () => {
+      const { d, pw, order } = await paidOrder(emptyTable, false, true);
+      for (const x of pw.outbox.splice(0)) await handleWebhook(d, x.event);
+      const raw = await ddb.send(
+        new GetCommand({ TableName: table, Key: { pk: `ORDER#${order.orderId}`, sk: 'META' } }),
+      );
+      expect(raw.Item!.state).toBe('CONFIRMED');
+      expect(raw.Item!.confirmed_mode).toBe('SINGLE_REGION');
     });
 
     it('peer gone and its slot held by me -> CONFIRMED (DEGRADED)', async () => {

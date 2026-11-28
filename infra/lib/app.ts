@@ -7,6 +7,8 @@ import { EdgeCertStack } from './stacks/edge-cert-stack.js';
 import { EdgeStack } from './stacks/edge-stack.js';
 import { LoadRunnerStack } from './stacks/load-runner-stack.js';
 import { MockGatewayStack } from './stacks/mock-gateway-stack.js';
+import { B3Stack } from './stacks/b3-stack.js';
+import { ChaosStack } from './stacks/chaos-stack.js';
 import { RegionalStack } from './stacks/regional-stack.js';
 import { WitnessStack } from './stacks/witness-stack.js';
 
@@ -78,9 +80,24 @@ export function buildApp(app: App, opts: BuildOptions = {}) {
   });
   loadRunners.addDependency(data);
 
+  // Test-only: FIS experiment (pause replication into Mumbai; FIS isn't offered in
+  // Hyderabad, ap-south-2). Drill sessions only.
+  const chaos = new ChaosStack(app, 'Seatlock-Chaos', {
+    env: { account: config.account, region: config.primaryRegion },
+    description: 'Seatlock: TEST-ONLY AWS FIS experiment templates (destroy after each session)',
+  });
+  chaos.addDependency(data);
+
+  // Test-only baseline B3: MRSC table (Mumbai + Singapore, Tokyo witness) + seat-claim APIs.
+  const b3 = new B3Stack(app, 'Seatlock-B3', {
+    env: { account: config.account, region: config.primaryRegion },
+    description: 'Seatlock: TEST-ONLY baseline B3 (MRSC table + APIs), destroy after the benchmark',
+    throttle: config.apiThrottle,
+  });
+
   if (opts.nag ?? true) {
     Aspects.of(app).add(new AwsSolutionsChecks({ verbose: true }));
   }
 
-  return { bootstrap, data, gateway, regional, witness, edgeCert, edge, loadRunners };
+  return { bootstrap, data, gateway, regional, witness, edgeCert, edge, loadRunners, chaos, b3 };
 }

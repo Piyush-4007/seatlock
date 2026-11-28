@@ -24,8 +24,8 @@ import { META, blockPrefix, epochOf, eventPk, holdPk, seatPk, seatSk } from '@se
 import {
   currentBlock,
   assertFence,
+  eventConsistency,
   getHold,
-  isNaiveEvent,
   type BookingDeps,
   type Hold,
 } from '../holds.js';
@@ -92,6 +92,8 @@ export interface PaymentDeps extends BookingDeps {
   };
   /** How long to wait for replication before giving up for now (retried later). */
   replicationWaitMs?: number;
+  /** Drills only (src/chaos.ts): act as if the peer replica lags this many ms behind. */
+  simulatedReplicationLagMs?: () => number;
 }
 
 export const orderIdFor = (holdId: string) => `O${holdId}`;
@@ -294,8 +296,10 @@ async function confirm(
   intentId: string,
 ): Promise<boolean> {
   const now = d.now();
-  const naive = await isNaiveEvent(d, hold.eventId);
-  const escrow = !!d.peer && !naive;
+  const consistency = await eventConsistency(d, hold.eventId);
+  const naive = consistency === 'NAIVE';
+  // B1 (SINGLE): one primary region, no wait for the standby: confirmed at once.
+  const escrow = !!d.peer && consistency === 'ESCROW';
   if (escrow) {
     for (const s of hold.seats) {
       const o = await currentBlock(d, hold.eventId, s.block);
@@ -382,7 +386,7 @@ async function confirm(
     if (!reasons) throw err;
     return false;
   }
-  if (escrow) await finishConfirm(d, { ...order, intentId });
+  if (escrow) await finishConfirm(d, { ...order, intentId, confirmedAt: now });
   return true;
 }
 
@@ -395,6 +399,8 @@ async function confirm(
  */
 export async function finishConfirm(d: PaymentDeps, order: Order): Promise<void> {
   if (!d.peer) return;
+  // The caller's copy may predate the CONFIRMING write (no confirmedAt): use the stored one.
+  if (order.confirmedAt === undefined) order = (await getOrder(d, order.orderId)) ?? order;
   const hold = await getHold(d, order.holdId);
   if (!hold) throw new AppError(500, 'HOLD_MISSING', `hold ${order.holdId} missing`);
   // Real elapsed time (not the business clock): this is a wait, not a business deadline.
@@ -485,6 +491,10 @@ async function degradedAllowed(d: PaymentDeps, hold: Hold): Promise<boolean> {
 
 async function visibleAtPeer(d: PaymentDeps, order: Order, hold: Hold): Promise<PeerView> {
   const peer = d.peer!;
+  const lag = d.simulatedReplicationLagMs?.() ?? 0;
+  // Replication-delay drill: nothing written at CONFIRMING has "arrived" at the peer yet.
+  if (lag > 0 && order.confirmedAt !== undefined && d.now() - order.confirmedAt < lag)
+    return 'NOT_YET';
   try {
     for (const blk of [...new Set(hold.seats.map((s) => s.block))]) {
       const r = await peer.ddb.send(

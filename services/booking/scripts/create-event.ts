@@ -32,6 +32,8 @@ const { values } = parseArgs({
     /** Fraction of blocks owned by Mumbai (rest: Hyderabad). Omit for single-region (all --owner). */
     split: { type: 'string' },
     naive: { type: 'boolean', default: false },
+    /** Baseline B1: every block owned by Mumbai, confirmed without waiting for Hyderabad. */
+    single: { type: 'boolean', default: false },
     'armed-minutes': { type: 'string', default: '120' },
   },
 });
@@ -57,7 +59,7 @@ const layout = await createEvent(ddb, values.table!, {
       : (i * 7919) % 100 < Math.round(Number(values.split) * 100) // spread, not first-N
         ? 'ap-south-1'
         : 'ap-south-2',
-  consistency: values.naive ? 'NAIVE' : 'ESCROW',
+  consistency: values.naive ? 'NAIVE' : values.single ? 'SINGLE' : 'ESCROW',
   queueShards: Number(values['queue-shards']),
   admitRate: Number(values['admit-rate']),
   admitBurst: Number(values['admit-burst']),
