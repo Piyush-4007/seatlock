@@ -10,8 +10,13 @@ import { paymentDepsFromEnv } from '../payments/runtime.js';
 const deps = paymentDepsFromEnv();
 const sqs = new SQSClient({ region: deps.region });
 
-/** Retry delay for a confirm still waiting on the other region (instead of the 60 s visibility). */
-const PENDING_RETRY_S = 2;
+/**
+ * Retry delay for a confirm still waiting on the other region (instead of the 60 s
+ * visibility): 2, 4, 8, 16, then 30 s. The 20 receives before the DLQ then cover ~8.5 min
+ * of replication stall (Sprint 5 FIS drill: up to 6 min) without holding a Lambda.
+ */
+export const pendingRetryS = (receiveCount: number) =>
+  Math.min(30, 2 ** Math.max(1, Math.min(receiveCount, 5)));
 
 /** arn:aws:sqs:<region>:<account>:<name> -> https://sqs.<region>.amazonaws.com/<account>/<name> */
 export const queueUrl = (arn: string) => {
@@ -67,7 +72,7 @@ export async function handler(e: SQSEvent): Promise<SQSBatchResponse> {
           new ChangeMessageVisibilityCommand({
             QueueUrl: queueUrl(rec.eventSourceARN),
             ReceiptHandle: rec.receiptHandle,
-            VisibilityTimeout: PENDING_RETRY_S,
+            VisibilityTimeout: pendingRetryS(Number(rec.attributes?.ApproximateReceiveCount ?? 1)),
           }),
         )
         .catch((e2: unknown) =>

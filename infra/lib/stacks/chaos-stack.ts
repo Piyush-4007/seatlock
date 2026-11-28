@@ -36,7 +36,9 @@ export class ChaosStack extends Stack {
           'dynamodb:GetResourcePolicy',
           'dynamodb:DescribeTable',
         ],
-        resources: [tableArn],
+        // Every replica of the global table: pausing replication INTO this region also
+        // touches the other replicas (drill f1: AuthorizationFailure when scoped to one).
+        resources: [`arn:aws:dynamodb:*:${config.account}:table/${config.tableName}`],
       }),
     );
     role.addToPolicy(new iam.PolicyStatement({ actions: ['tag:GetResources'], resources: ['*'] }));

@@ -4,6 +4,7 @@
 #   .\chaos\drill.ps1 -Event <id> -Name s2 -Fault witness -ClockOffsetMs -30000       # + Mumbai clock 30 s behind
 #   .\chaos\drill.ps1 -Event <id> -Name s3 -Fault witness -LeaseClockOffsetMs 30000   # + lease host 30 s ahead of API host
 #   .\chaos\drill.ps1 -Event <id> -Name f1 -Fault fis                     # AWS FIS: pause replication into Mumbai 2 min
+#   .\chaos\drill.ps1 -Event <id> -Name gd -Fault witness -ReplicationLagMs 3000 -ClockOffsetMs 500 -AlsoFisAt 60  # game day
 #   .\chaos\drill.ps1 -Event <id> -Name r5 -Fault none -ReplicationLagMs 5000         # replication lag, both regions
 # -Fault witness / offsets / lag need a stack deployed with SEATLOCK_CHAOS=1 (src/chaos.ts).
 #
@@ -25,7 +26,9 @@ param(
   [ValidateSet('kill', 'witness', 'fis', 'none')][string]$Fault = 'kill',
   [int]$ClockOffsetMs = 0,
   [int]$LeaseClockOffsetMs = 0,
-  [int]$ReplicationLagMs = 0
+  [int]$ReplicationLagMs = 0,
+  # Game day: also start the AWS FIS replication pause at this second (0 = don't).
+  [int]$AlsoFisAt = 0
 )
 $ErrorActionPreference = 'Stop'
 $root = (Get-Location).Path
@@ -88,6 +91,15 @@ $load = Start-Job -ScriptBlock {
 while (-not ((Receive-Job $load -Keep) -match 'k6 started')) { Start-Sleep -Seconds 1 }
 $t0 = Get-Date
 Write-Step "LOAD STARTED event=$Event rate=$BuyerRate/s"
+if ($AlsoFisAt -gt 0) {
+  $fisJob = Start-Job -ScriptBlock {
+    param($root, $at)
+    Set-Location $root
+    Start-Sleep -Seconds $at
+    "$(Get-Date -Format o) FIS (game day) starting"
+    pnpm --filter @seatlock/chaos fis --region ap-south-1 2>&1 | Select-String 'FIS|Error'
+  } -ArgumentList $root, $AlsoFisAt
+}
 
 if ($Fault -eq 'fis') {
   # Real fault: AWS FIS pauses DynamoDB replication into Mumbai for 2 min (FIS isn't offered in Hyderabad) (Seatlock-Chaos).
@@ -121,6 +133,10 @@ if ($Fault -eq 'fis') {
 
 Wait-Job $load | Out-Null
 Receive-Job $load | Select-String -NotMatch '"k6 running"|waiting for SSM' | ForEach-Object { Add-Content -Path $log -Value $_; $_ }
+if ($AlsoFisAt -gt 0) {
+  Wait-Job $fisJob -Timeout 300 | Out-Null
+  Receive-Job $fisJob | ForEach-Object { Write-Step "gameday $_" }
+}
 Stop-Job $watcher -ErrorAction SilentlyContinue
 Receive-Job $watcher | Select-Object -Last 3
 if ($knobs) {

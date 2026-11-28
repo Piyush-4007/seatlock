@@ -404,7 +404,9 @@ export async function finishConfirm(d: PaymentDeps, order: Order): Promise<void>
   const hold = await getHold(d, order.holdId);
   if (!hold) throw new AppError(500, 'HOLD_MISSING', `hold ${order.holdId} missing`);
   // Real elapsed time (not the business clock): this is a wait, not a business deadline.
-  const deadline = Date.now() + (d.replicationWaitMs ?? 8_000);
+  // Short: waiting here holds a worker slot. A longer wait happens in SQS (free), with
+  // backoff (handlers/webhook-worker.ts). Sprint 5 lag drill: 8 s here capped confirms.
+  const deadline = Date.now() + (d.replicationWaitMs ?? 2_000);
   let mode: 'REPLICATED' | 'DEGRADED' | undefined;
   for (;;) {
     const view = await visibleAtPeer(d, order, hold);

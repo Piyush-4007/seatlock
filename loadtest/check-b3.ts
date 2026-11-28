@@ -126,6 +126,15 @@ const report = {
   event: v.event,
   baseline: 'B3 (MRSC: Mumbai + Singapore, Tokyo witness)',
   window: { start: new Date(t0).toISOString(), seconds: Math.round((t1 - t0) / 1000) },
+  load: {
+    holdsPeakPerS: (() => {
+      const m = new Map<number, number>();
+      for (const o of ops)
+        if (o.op === 'hold' && o.s === 201)
+          m.set(Math.floor(o.at / 1000), (m.get(Math.floor(o.at / 1000)) ?? 0) + 1);
+      return Math.max(0, ...m.values());
+    })(),
+  },
   funnel: {
     buyers: new Set(ops.filter((o) => o.op === 'hold').map((o) => (o as { b?: string }).b)).size,
     holds: ops.filter((o) => o.op === 'hold' && o.s === 201).length,
@@ -152,6 +161,6 @@ const report = {
   violations: { doubleSold: doubleSold.slice(0, 20), toldNotSold: toldNotSold.slice(0, 20) },
   pass: confirmed.length <= capacity && doubleSold.length === 0 && toldNotSold.length === 0,
 };
-writeFileSync(path.join(dir, 'check.json'), JSON.stringify(report, null, 2));
+writeFileSync(path.join(dir, 'report.json'), JSON.stringify(report, null, 2));
 console.log(JSON.stringify(report, null, 2));
 process.exit(report.pass ? 0 : 2);
