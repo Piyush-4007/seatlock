@@ -19,6 +19,7 @@ import {
   watchPeer,
   type LeaseDeps,
 } from '../src/escrow/lease.js';
+import { handBack } from '../src/escrow/handback.js';
 import { createEvent } from '../src/events.js';
 import { createSeatHold, releaseHold } from '../src/holds.js';
 import { createOrder, getOrder, handleWebhook, type PaymentDeps } from '../src/payments/orders.js';
@@ -302,6 +303,48 @@ suite('escrow protocol on DynamoDB Local', () => {
     );
     expect(rows.Items![0]!.sk).toBe('SEAT#S004#E#000002');
     expect(rows.Items![0]!.status).toBe('HELD');
+  });
+
+  it('hand-back: blocks first, slot only once the home replica has caught up', async () => {
+    const w = await world();
+    const m = w.lease(w.mum, w.hyd);
+    const h = w.lease(w.hyd, w.mum);
+    await renewOwnLease(m);
+    await renewOwnLease(h);
+    await watchPeer(m);
+    w.clock.now += LEASE_MS + TAKEOVER_MARGIN_MS + 1_000; // Hyderabad stopped renewing
+    await renewOwnLease(m);
+    expect((await watchPeer(m)).action).toBe('TOOK_OVER');
+
+    const M = w.booking(w.mum);
+    const H = w.booking(w.hyd);
+    const hold = (d: typeof M, seat: string, buyer: string) =>
+      createSeatHold(d, {
+        holdId: `hb${w.id}${buyer}`,
+        eventId: w.eventId,
+        buyerId: buyer,
+        seats: [{ block: 'B003', seat }],
+      }).then(
+        (x) => x.status,
+        (e) => code(e),
+      );
+    expect(await hold(M, 'S001', 'm1')).toBe('HELD'); // Mumbai sells Hyderabad's block
+
+    // Replica not caught up (an empty "home" table): blocks go back, the slot does not.
+    const lagging = { ...m, peerDdb: ddb, peerTable: emptyTable };
+    expect((await handBack(lagging, w.hyd)).phase).toBe('RETURNED_BLOCKS');
+    expect(await hold(M, 'S002', 'm2')).toBe('NOT_OWNER'); // Mumbai stopped at once
+    const wait = await handBack(lagging, w.hyd);
+    expect(wait.phase).toBe('WAITING_FOR_REPLICATION');
+    expect((await renewOwnLease(h)).ok).toBe(false); // Hyderabad still can't sell
+
+    // Caught up (shared table = replicated): the slot goes back.
+    const done = await handBack({ ...m, peerDdb: ddb }, w.hyd);
+    expect(done).toMatchObject({ phase: 'DONE', epoch: 3 });
+    expect((await renewOwnLease(h)).ok).toBe(true);
+    expect(await hold(H, 'S001', 'h1')).toBe('SEAT_UNAVAILABLE'); // Mumbai's hold carried over
+    expect(await hold(H, 'S002', 'h2')).toBe('HELD');
+    expect((await handBack({ ...m, peerDdb: ddb }, w.hyd)).phase).toBe('NOT_HOLDER');
   });
 
   it('release never touches a seat record from an older epoch', async () => {

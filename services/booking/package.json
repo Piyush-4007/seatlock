@@ -5,7 +5,8 @@
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
     "create-event": "tsx scripts/create-event.ts",
-    "fault-run": "tsx scripts/fault-run.ts"
+    "fault-run": "tsx scripts/fault-run.ts",
+    "hand-back": "tsx scripts/hand-back.ts"
   },
   "dependencies": {
     "@aws-sdk/client-dynamodb": "^3.700.0",

@@ -114,6 +114,7 @@ A recovered region starts as a non-owner, reads current ownership, and only writ
 
 - **Leases live at a witness** in a third region (Singapore), not in the regional tables: renew with a conditional write every 4 s, publish `FENCE#<region>`, and check it on the region's own clock before every seat write, with at least 1.5 s of lease left (not inside the transaction: ADR-0011). Takeover is a compare-and-set on the peer's unchanged `rvn` after 15 s + 5 s (ADR-0010).
 - **Replicate-before-confirm also checks the peer's view of block ownership**: the peer must still name this region as owner at the sale's epoch, else refund.
+- **Hand-back** after recovery is two-phase: return the blocks at epoch n+1, then give the witness slot back only once the home replica has every ownership and seat item for them (ADR-0012).
 - **Degraded confirm** requires holding the peer's slot _and_ my own, a valid fence, and local block ownership at the sale's epoch.
 - **Forwarding**: holds go to the block owner; hold/order calls run in the hold's region (one hop). Queue shards are disjoint per region.
 - **Protocol model** (`services/booking/test/escrow.model.test.ts`) checks all of this under crashes, partitions and ±30 s clock skew; it found two bugs in v1 and showed each mechanism is necessary (ADR-0010).

@@ -37,8 +37,16 @@ export interface Flags {
   epochs: boolean;
   replWait: boolean;
   epochCheck: boolean;
+  /** Hand-back gate: DRAIN (as built), OWNERSHIP_ONLY (wait for the ownership items only), ONE_STEP. */
+  handBack: 'DRAIN' | 'OWNERSHIP_ONLY' | 'ONE_STEP';
 }
-export const FULL: Flags = { witness: true, epochs: true, replWait: true, epochCheck: true };
+export const FULL: Flags = {
+  witness: true,
+  epochs: true,
+  replWait: true,
+  epochCheck: true,
+  handBack: 'DRAIN',
+};
 
 type SeatVal = { kind: 'seat'; status: 'AVAILABLE' | 'SOLD'; buyer?: string; epoch: number };
 type BlockVal = { kind: 'block'; owner: Region; epoch: number };
@@ -47,6 +55,9 @@ interface Cell {
   val: SeatVal | BlockVal | BeatVal;
   ts: number;
 }
+
+/** Home region of a seat's block (the owner at epoch 1). */
+const home = (s: string): Region => (s === 's2' ? 'B' : 'A');
 
 export class World {
   t = 0;
@@ -64,7 +75,7 @@ export class World {
   watch: Record<Region, { rvn: number; at: number } | undefined> = { A: undefined, B: undefined };
   pending: { r: Region; seat: string; buyer: string; epoch: number }[] = [];
   told = new Map<string, Set<string>>();
-  stats = { sold: 0, told: 0, takeovers: 0 };
+  stats = { sold: 0, told: 0, takeovers: 0, handbacks: 0 };
 
   constructor(
     readonly f: Flags,
@@ -73,7 +84,7 @@ export class World {
     for (const r of R)
       for (const s of SEATS) {
         this.store[r].set(`blk:${s}:1`, {
-          val: { kind: 'block', owner: s === 's2' ? 'B' : 'A', epoch: 1 },
+          val: { kind: 'block', owner: home(s), epoch: 1 },
           ts: 0,
         });
         this.store[r].set(this.seatKey(s, 1), {
@@ -206,6 +217,49 @@ export class World {
       }
     }
   }
+  /**
+   * Operator hand-back (Sprint 5): the region holding its peer's slot returns it, in two
+   * phases. The model rejected two simpler versions:
+   * - one step: the home region got its slot back before it had seen the borrower's
+   *   sales, and sold them again;
+   * - eagerly copying seat state to the new epoch: the borrower's own view could be
+   *   stale (missing a sale the home region made just before it was cut off), and the
+   *   copy froze that stale "AVAILABLE" in place.
+   * 1. Return the blocks: new ownership items (epoch+1, owner = home). The holder stops
+   *    selling them at once (its own seat writes check ownership locally).
+   * 2. Give the witness slot back only when the HOME region's replica has the new
+   *    ownership items AND every seat write the holder ever made in those blocks
+   *    (replication drained). Until then the action is a no-op; retry later.
+   * Allowed at any time (even while the home region is down), stricter than the runbook.
+   */
+  handBack(r: Region) {
+    const p = other(r);
+    if (!this.alive[r] || this.isolated[r] || !this.f.witness || this.witness[p].holder !== r)
+      return;
+    let wrote = false;
+    for (const s of SEATS) {
+      const b = this.block(r, s);
+      if (home(s) !== p || b.owner !== r) continue;
+      this.write(r, `blk:${s}:${b.epoch + 1}`, { kind: 'block', owner: p, epoch: b.epoch + 1 });
+      wrote = true;
+    }
+    if (wrote && this.f.handBack !== 'ONE_STEP') return; // phase 2 needs replication first
+    if (this.f.handBack !== 'ONE_STEP' && this.partitioned) return; // can't read the replica
+    for (const s of SEATS) {
+      if (home(s) !== p) continue;
+      const mine = this.block(r, s);
+      // A block I never had or already moved on; ONE_STEP doesn't wait at all.
+      if (mine.owner !== p || this.f.handBack === 'ONE_STEP') continue;
+      for (const [k, c] of this.store[r]) {
+        const relevant =
+          k.startsWith(`blk:${s}:`) ||
+          (this.f.handBack === 'DRAIN' && (k === `seat:${s}` || k.startsWith(`seat:${s}:`)));
+        if (relevant && (this.store[p].get(k)?.ts ?? -Infinity) < c.ts) return; // not drained
+      }
+    }
+    this.witness[p] = { holder: p, epoch: this.witness[p].epoch + 1, rvn: this.witness[p].rvn + 1 };
+    this.stats.handbacks++;
+  }
   tell(x: { seat: string; buyer: string }) {
     const set = this.told.get(x.seat) ?? new Set<string>();
     set.add(x.buyer);
@@ -279,6 +333,7 @@ const action = fc.oneof(
   { weight: 1, arbitrary: regionArb.map((r) => ['isolate', r] as const) },
   { weight: 1, arbitrary: regionArb.map((r) => ['unisolate', r] as const) },
   { weight: 1, arbitrary: fc.constantFrom(['partition'] as const, ['heal'] as const) },
+  { weight: 2, arbitrary: regionArb.map((r) => ['handback', r] as const) },
 );
 export const scenarioWithSkew = (maxSkewMs: number) =>
   fc.record({
@@ -305,6 +360,7 @@ export function run(f: Flags, sc: Scenario): { violation?: string; stats: World[
     else if (k === 'unisolate') w.isolated[a as Region] = false;
     else if (k === 'partition') w.partitioned = true;
     else if (k === 'heal') w.partitioned = false;
+    else if (k === 'handback') w.handBack(a as Region);
     const v = w.violation();
     if (v) return { violation: v, stats: w.stats };
   }
@@ -323,13 +379,14 @@ describe('escrow protocol model (design §5)', () => {
     ['±30 s skew', bigSkew],
   ] as const) {
     it(`full protocol, ${label}: no seat is ever told confirmed to two buyers (${RUNS} runs)`, () => {
-      const total = { sold: 0, told: 0, takeovers: 0 };
+      const total = { sold: 0, told: 0, takeovers: 0, handbacks: 0 };
       fc.assert(
         fc.property(arb, (sc) => {
           const r = run(FULL, sc);
           total.sold += r.stats.sold;
           total.told += r.stats.told;
           total.takeovers += r.stats.takeovers;
+          total.handbacks += r.stats.handbacks;
           expect(r.violation).toBeUndefined();
         }),
         { numRuns: RUNS },
@@ -338,19 +395,27 @@ describe('escrow protocol model (design §5)', () => {
       console.log(`[full ${label}] totals`, JSON.stringify(total));
       expect(total.told).toBeGreaterThan(RUNS);
       expect(total.takeovers).toBeGreaterThan(RUNS / 10);
+      expect(total.handbacks).toBeGreaterThan(RUNS / 20);
     }, 300_000);
   }
 
-  for (const [name, flags, arb] of [
+  for (const [name, flags, arb, runs = 50_000] of [
     ['noWitness ("peer dead" from replicated heartbeats)', { ...FULL, witness: false }, scenario],
     ['noReplWait (tell before the peer has it)', { ...FULL, replWait: false }, scenario],
     ['noEpochCheck (v1 finishConfirm)', { ...FULL, epochCheck: false }, scenario],
     ['noEpochs, clocks off by up to 30 s', { ...FULL, epochs: false }, bigSkew],
-  ] as const) {
+    ['hand-back in one step', { ...FULL, handBack: 'ONE_STEP' }, scenario],
+    [
+      'hand-back waits for ownership items only',
+      { ...FULL, handBack: 'OWNERSHIP_ONLY' },
+      scenario,
+      300_000,
+    ], // rare: ~1 in 40-90k runs
+  ] as const satisfies readonly (readonly [string, Flags, typeof scenario, number?])[]) {
     it(`ablation ${name}: fast-check finds a double sale`, () => {
       const out = fc.check(
         fc.property(arb, (sc) => run(flags, sc).violation === undefined),
-        { numRuns: 50_000 },
+        { numRuns: runs, seed: 20261128 }, // fixed: these are existence proofs, not a search that may flake,
       );
       expect(out.failed, 'expected a counterexample').toBe(true);
       const cx = out.counterexample?.[0] as Scenario | undefined;

@@ -7,8 +7,8 @@
  *
  * - Renew: the holder bumps `rvn` with a conditional write (holder = me AND epoch = mine).
  *   On success it publishes FENCE#<me>.valid_until = sendTime + L - safety in its OWN
- *   regional table. Every seat-writing transaction in that region carries a
- *   ConditionCheck `valid_until > now`, so a region that can't reach the witness stops
+ *   regional table. Every seat write in that region first checks it on its own clock
+ *   (holds.ts assertFence, ADR-0011), so a region that can't reach the witness stops
  *   writing seats by itself (self-fencing), even if it is alive and serving traffic.
  * - Watch: the peer region remembers the last `rvn` it saw and *when* (its own clock).
  *   If `rvn` hasn't changed for L + margin, it takes the slot over with a compare-and-set
@@ -16,6 +16,7 @@
  *   compared, so absolute clock skew between regions doesn't matter.
  * - Takeover then writes new block-ownership items at epoch n+1 for the lost slot's
  *   blocks (design §5.5); seat state is copied forward lazily on first write.
+ * - Hand-back to a recovered region: escrow/handback.ts (two phases, ADR-0012).
  *
  * A partition between the two regions: both still reach the witness, so both keep
  * their own leases and nobody takes over. Witness unreachable: both self-fence
