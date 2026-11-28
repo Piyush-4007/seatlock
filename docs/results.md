@@ -151,3 +151,48 @@ Each storm set exposed the next bottleneck. All three are fixed; the table above
 - **Not built in Sprint 4, moved to Sprint 5:** the **B1** (single-region) and **B3** (MRSC Mumbai + Singapore) baselines, the rebalancer (forwarding already gives G9 = 1,000 without it), and handing a slot back after recovery.
 - B2 is a per-event `NAIVE` mode on the same table, not a separate stack: same code path minus ownership checks, fencing and replicate-before-confirm.
 - The model is an executable spec; the deployed code is tested separately (11 DynamoDB Local escrow tests) and by these storms.
+
+## Sprint 5: live region kill (Mumbai), 29 Nov 2026
+
+**Setup:** 3 × c7g.xlarge Spot k6 runners; 15 buyers/s for 4 min (3,522 buyers) on a **3,000-seat** event, 50/50 block ownership, buyers split across `api-mum` and `api-hyd`. Clients fail over to the other regional endpoint on no answer or a 5xx (other than `BUSY`), as a real app would. Driver: `chaos/drill.ps1`. Timeline: kill Mumbai at 45 s (`chaos/kill-region.ts`: reserved concurrency 0 on all 6 Mumbai functions), restore at 125 s, then `scripts/hand-back.ts`. A 1 Hz watcher records the witness, both fences, both `/health` endpoints and Route 53. Report and graph: `chaos/report.ts`, built only from recorded data.
+
+### Result
+
+| Drill | Build                            | Hyderabad takes Mumbai's slot | First Mumbai seat sold by Hyderabad (RTO) | Seats sold twice | Confirmed / refunded | G1 / G2 / DB |
+| ----- | -------------------------------- | ----------------------------- | ----------------------------------------- | ---------------- | -------------------- | ------------ |
+| 1     | Sprint 4                         | before the kill ¹             | — ¹                                       | **0**            | 2,859 / 6            | ✅ ✅ ✅     |
+| 2     | + continuous watch (ADR-0013)    | 68 s                          | **71 s**                                  | **0**            | 2,432 / 12           | ✅ ✅ ✅     |
+| **3** | + serving-health gate (ADR-0014) | **31 s**                      | **34 s**                                  | **0**            | 2,700 / 15           | ✅ ✅ ✅     |
+
+¹ Drill 1 never exercised the kill: Hyderabad had taken Mumbai's slot when the sale was armed, 7 minutes earlier (bug 1 below).
+
+![Drill 3 failover graph](img/drill3-failover.svg)
+
+Drill 3, seconds after the kill:
+
+| Event                                              | s         |
+| -------------------------------------------------- | --------- |
+| Mumbai's fence lapses (its own writes stop)        | 20        |
+| Hyderabad takes the slot (witness compare-and-set) | 31        |
+| Hyderabad sells its first Mumbai seat              | 34        |
+| Mumbai restored, comes back fenced                 | 80        |
+| Hand-back: blocks returned → slot home             | 103 → 134 |
+| Mumbai sells again                                 | 135       |
+| All Route 53 checkers report Mumbai unhealthy      | 124       |
+
+- **Zero double sales in every drill**, including seats that changed hands twice (Mumbai → Hyderabad → Mumbai) mid-sale. Time to ticket stayed at p50 2.4 s / p99 6.0 s, and there were 0 DynamoDB throttles.
+- **RPO events: 6–15 orders per drill ended `REFUNDED`.** These buyers paid while their seat's region was going down; the order could not be confirmed safely, so the money went back automatically. No buyer was told "confirmed" for a seat that wasn't sold (`DB_everyConfirmedSeatIsSold`).
+- **During the hand-back, nobody sells Mumbai's seats for ~30 s** (graph: between the purple line dropping and the orange line rising). This is by design: Hyderabad stops at once, and Mumbai only starts once its replica has every sale Hyderabad made (ADR-0012).
+- **Route 53 alone is slow to fail over**: 3 failures × 30 s, then the checkers' vote, so ~2 min. Clients that fail over between the regional names don't wait for it; clients using `api.seatlock.link` would.
+
+### Two bugs the drills found
+
+**1. A new sale took over a healthy region (ADR-0013).** The takeover watcher kept its "lease unchanged since…" observation across sales. When the next sale was armed, Hyderabad's first check saw Mumbai's lease "unchanged for hours" and took the slot before Mumbai's lease loop had even started. Nothing was double sold (Mumbai fenced itself), but Mumbai sold nothing for the whole sale. _Fix:_ silence counts only while continuously watching, plus a one-minute start grace for a fresh watch. The fix only ever delays a takeover, so the model-checked safety carries over. A regression test reproduces the drill and fails on the old code.
+
+**2. The lease proved the lease loop was alive, not that the region could sell (ADR-0014).** In drill 2, Mumbai's API was dead from the moment of the kill, but the lease invocation already running kept renewing for **45 s with 0 failures** (the IAM Deny the kill script also adds never reached it). In a real gray failure, like a bad API deploy, it would renew forever and strand half the seats. _Fix:_ the lease loop probes its own region's public `/health` (API Gateway → Lambda → DynamoDB) and stops renewing after 2 failed probes in a row. RTO fell from 71 s to 34 s.
+
+### Honest caveats
+
+- Three drills, one of each build: enough to find and fix the two bugs, not a distribution. The B1–B4 benchmark repeats runs.
+- The kill is "cheap": Lambda concurrency 0, so the API answers 5xx quickly. A network partition (timeouts instead of errors) is the FIS drill, still to come.
+- The sale didn't sell out (2,700 of 3,000 sold in 4 min), so G1 holds trivially here. G2 is what this drill tests, across both ownership changes.
