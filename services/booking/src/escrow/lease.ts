@@ -251,7 +251,7 @@ export async function watchPeer(d: LeaseDeps): Promise<WatchResult> {
       return { action: 'NONE', reason: 'peer renewed at the last moment' };
     throw err;
   }
-  const blocks = await adoptSlotBlocks(d, slot);
+  const blocks = await adoptSlotBlocks(d, slot, newEpoch);
   console.log(
     JSON.stringify({
       msg: 'TAKEOVER',
@@ -276,87 +276,164 @@ export async function holdsSlot(
   return r.Item?.holder === d.region;
 }
 
+/** Events whose sale window is still armed (expired ARMED items are ignored). */
+export async function activeArmedEvents(
+  d: Pick<LeaseDeps, 'ddb' | 'table' | 'now'>,
+): Promise<string[]> {
+  const out: string[] = [];
+  let start: Record<string, unknown> | undefined;
+  do {
+    const r = await d.ddb.send(
+      new QueryCommand({
+        TableName: d.table,
+        KeyConditionExpression: 'pk = :pk',
+        ExpressionAttributeValues: { ':pk': ARMED_PK },
+        ConsistentRead: true,
+        ExclusiveStartKey: start,
+      }),
+    );
+    const now = d.now();
+    for (const it of r.Items ?? [])
+      if ((it.armed_until as number) > now) out.push(it.event_id as string);
+    start = r.LastEvaluatedKey;
+  } while (start);
+  return out;
+}
+
+export interface BlockHead {
+  epoch: number;
+  owner: string;
+  reason?: string;
+  slotEpoch?: number;
+}
+
+/** Per block of an event: its epoch-1 owner (home) and newest ownership item (head). */
+export async function blockHeads(
+  d: Pick<LeaseDeps, 'ddb' | 'table'>,
+  eventId: string,
+): Promise<Map<string, { home?: string; head: BlockHead }>> {
+  const out = new Map<string, { home?: string; head: BlockHead }>();
+  let start: Record<string, unknown> | undefined;
+  do {
+    const r = await d.ddb.send(
+      new QueryCommand({
+        TableName: d.table,
+        KeyConditionExpression: 'pk = :pk AND begins_with(sk, :b)',
+        ExpressionAttributeValues: { ':pk': eventPk(eventId), ':b': 'BLOCK#' },
+        ConsistentRead: true,
+        ExclusiveStartKey: start,
+      }),
+    );
+    for (const it of r.Items ?? []) {
+      const block = /^BLOCK#([^#]+)#E#/.exec(it.sk as string)![1]!;
+      const e = epochOf(it.sk as string);
+      const cur = out.get(block) ?? { head: { epoch: 0, owner: '' } };
+      if (e === 1) cur.home = it.owner_region as string;
+      if (e > cur.head.epoch)
+        cur.head = {
+          epoch: e,
+          owner: it.owner_region as string,
+          ...(typeof it.reason === 'string' ? { reason: it.reason } : {}),
+          ...(typeof it.slot_epoch === 'number' ? { slotEpoch: it.slot_epoch } : {}),
+        };
+      out.set(block, cur);
+    }
+    start = r.LastEvaluatedKey;
+  } while (start);
+  return out;
+}
+
 /**
- * After winning a slot: for every armed event, every block whose newest ownership
- * item names the lost region gets a new ownership item at epoch n+1 owned by me,
- * and the old one is marked superseded. Idempotent (conditional on not existing).
+ * Move one block's ownership to `owner` at epoch n+1 (n superseded). Returns false if
+ * someone else already wrote epoch n+1 (a concurrent adoption or hand-back): the caller
+ * re-reads and decides again. Never throws for that race.
  */
-export async function adoptSlotBlocks(d: LeaseDeps, lostRegion: string): Promise<number> {
-  const armed = await d.ddb.send(
-    new QueryCommand({
-      TableName: d.table,
-      KeyConditionExpression: 'pk = :pk',
-      ExpressionAttributeValues: { ':pk': ARMED_PK },
-      ConsistentRead: true,
+export async function moveBlock(
+  d: Pick<LeaseDeps, 'ddb' | 'table' | 'now'>,
+  eventId: string,
+  block: string,
+  fromEpoch: number,
+  item: Record<string, unknown>,
+): Promise<boolean> {
+  try {
+    await d.ddb.send(
+      new TransactWriteCommand({
+        TransactItems: [
+          {
+            Put: {
+              TableName: d.table,
+              Item: {
+                pk: eventPk(eventId),
+                sk: blockSk(block, fromEpoch + 1),
+                type: 'BLOCK',
+                created_at: d.now(),
+                ...item,
+              },
+              ConditionExpression: 'attribute_not_exists(pk)',
+            },
+          },
+          {
+            Update: {
+              TableName: d.table,
+              Key: { pk: eventPk(eventId), sk: blockSk(block, fromEpoch) },
+              UpdateExpression: 'SET superseded_by = :n',
+              ExpressionAttributeValues: { ':n': fromEpoch + 1 },
+            },
+          },
+        ],
+      }),
+    );
+    return true;
+  } catch (err) {
+    if (String((err as { name?: string }).name).includes('TransactionCanceled')) return false;
+    throw err;
+  }
+}
+
+/** Run `f` over `xs` with at most `n` in flight. */
+export async function inParallel<T>(xs: T[], n: number, f: (x: T) => Promise<void>) {
+  let i = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(n, xs.length) }, async () => {
+      while (i < xs.length) await f(xs[i++]!);
     }),
   );
-  let adopted = 0;
-  for (const ev of armed.Items ?? []) {
-    const eventId = ev.event_id as string;
-    const latest = new Map<string, { epoch: number; owner: string; superseded: boolean }>();
-    let start: Record<string, unknown> | undefined;
-    do {
-      const r = await d.ddb.send(
-        new QueryCommand({
-          TableName: d.table,
-          KeyConditionExpression: 'pk = :pk AND begins_with(sk, :b)',
-          ExpressionAttributeValues: { ':pk': eventPk(eventId), ':b': 'BLOCK#' },
-          ConsistentRead: true,
-          ExclusiveStartKey: start,
-        }),
-      );
-      for (const it of r.Items ?? []) {
-        const block = /^BLOCK#([^#]+)#E#/.exec(it.sk as string)![1]!;
-        const e = epochOf(it.sk as string);
-        const prev = latest.get(block);
-        if (!prev || prev.epoch < e)
-          latest.set(block, {
-            epoch: e,
-            owner: it.owner_region as string,
-            superseded: it.superseded_by !== undefined,
-          });
-      }
-      start = r.LastEvaluatedKey;
-    } while (start);
+}
 
-    for (const [block, b] of latest) {
-      if (b.owner !== lostRegion) continue;
-      try {
-        await d.ddb.send(
-          new TransactWriteCommand({
-            TransactItems: [
-              {
-                Put: {
-                  TableName: d.table,
-                  Item: {
-                    pk: eventPk(eventId),
-                    sk: blockSk(block, b.epoch + 1),
-                    type: 'BLOCK',
-                    owner_region: d.region,
-                    reason: 'TAKEOVER',
-                    from_region: lostRegion,
-                    created_at: d.now(),
-                  },
-                  ConditionExpression: 'attribute_not_exists(pk)',
-                },
-              },
-              {
-                Update: {
-                  TableName: d.table,
-                  Key: { pk: eventPk(eventId), sk: blockSk(block, b.epoch) },
-                  UpdateExpression: 'SET superseded_by = :n',
-                  ExpressionAttributeValues: { ':n': b.epoch + 1 },
-                },
-              },
-            ],
-          }),
-        );
-        adopted++;
-      } catch (err) {
-        if (!String((err as { name?: string }).name).includes('TransactionCanceled')) throw err;
-      }
+/**
+ * After winning a slot at `slotEpoch`: for every ACTIVE armed event, every block whose
+ * newest ownership item names the lost region gets a new ownership item at epoch n+1
+ * owned by me. Idempotent; writes in parallel so it takes seconds, not a minute (it runs
+ * inside the lease loop, and a slow adoption would starve my OWN renewals: Sprint 5 drill).
+ *
+ * A block HANDED BACK during this same takeover (its head is a HANDBACK item stamped with
+ * slot epoch >= mine) is not re-taken: adoption still running when the operator starts
+ * the hand-back must not undo it. A hand-back from an earlier takeover is adopted as usual.
+ */
+export async function adoptSlotBlocks(
+  d: LeaseDeps,
+  lostRegion: string,
+  slotEpoch = Number.MAX_SAFE_INTEGER,
+): Promise<number> {
+  let adopted = 0;
+  const todo: { eventId: string; block: string; epoch: number }[] = [];
+  for (const eventId of await activeArmedEvents(d))
+    for (const [block, b] of await blockHeads(d, eventId)) {
+      if (b.head.owner !== lostRegion) continue;
+      if (b.head.reason === 'HANDBACK' && (b.head.slotEpoch ?? 0) >= slotEpoch) continue;
+      todo.push({ eventId, block, epoch: b.head.epoch });
     }
-  }
+  await inParallel(todo, 16, async (t) => {
+    if (
+      await moveBlock(d, t.eventId, t.block, t.epoch, {
+        owner_region: d.region,
+        reason: 'TAKEOVER',
+        from_region: lostRegion,
+        slot_epoch: slotEpoch === Number.MAX_SAFE_INTEGER ? undefined : slotEpoch,
+      })
+    )
+      adopted++;
+  });
   return adopted;
 }
 

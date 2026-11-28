@@ -18,3 +18,5 @@ Each ADR states the decision, the alternatives it beat, and what would make us r
 | [0012](0012-two-phase-hand-back.md)                    | Hand a slot back in two phases, gated on replication (model rejected two simpler versions)           | Accepted |
 | [0013](0013-continuous-watch-before-takeover.md)       | Count a peer's silence only while continuously watching (found by the first live region-kill drill)  | Accepted |
 | [0014](0014-lease-gated-on-serving-health.md)          | Renew the lease only while the region can serve (found by region-kill drill 2)                       | Accepted |
+| [0015](0015-fast-adoption-and-race-safe-hand-back.md)  | Fast block adoption, and a hand-back that can race it (found by the first skew drill)                | Accepted |
+| [0016](0016-hand-back-drains-degraded-sales.md)        | Hand-back waits for the holder's own sales, not only the returned blocks (found by the model)        | Accepted |

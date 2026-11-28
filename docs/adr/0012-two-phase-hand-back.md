@@ -1,6 +1,6 @@
 # ADR-0012: Hand a slot back in two phases, gated on replication
 
-**Status:** Accepted · 28 Nov 2026
+**Status:** Accepted · 28 Nov 2026 · amended by ADR-0015 (race-safe, parallel) and ADR-0016 (also drain the holder's own sales)
 
 ## Context
 

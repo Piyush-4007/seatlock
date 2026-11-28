@@ -37,15 +37,18 @@ export interface Flags {
   epochs: boolean;
   replWait: boolean;
   epochCheck: boolean;
-  /** Hand-back gate: DRAIN (as built), OWNERSHIP_ONLY (wait for the ownership items only), ONE_STEP. */
-  handBack: 'DRAIN' | 'OWNERSHIP_ONLY' | 'ONE_STEP';
+  /**
+   * Hand-back gate: DRAIN_ALL (as built: the peer has EVERY write I made), DRAIN (the returned
+   * blocks' ownership + seat items only), OWNERSHIP_ONLY (their ownership items only), ONE_STEP.
+   */
+  handBack: 'DRAIN_ALL' | 'DRAIN' | 'OWNERSHIP_ONLY' | 'ONE_STEP';
 }
 export const FULL: Flags = {
   witness: true,
   epochs: true,
   replWait: true,
   epochCheck: true,
-  handBack: 'DRAIN',
+  handBack: 'DRAIN_ALL',
 };
 
 type SeatVal = { kind: 'seat'; status: 'AVAILABLE' | 'SOLD'; buyer?: string; epoch: number };
@@ -245,18 +248,25 @@ export class World {
     }
     if (wrote && this.f.handBack !== 'ONE_STEP') return; // phase 2 needs replication first
     if (this.f.handBack !== 'ONE_STEP' && this.partitioned) return; // can't read the replica
-    for (const s of SEATS) {
-      if (home(s) !== p) continue;
-      const mine = this.block(r, s);
-      // A block I never had or already moved on; ONE_STEP doesn't wait at all.
-      if (mine.owner !== p || this.f.handBack === 'ONE_STEP') continue;
-      for (const [k, c] of this.store[r]) {
-        const relevant =
-          k.startsWith(`blk:${s}:`) ||
-          (this.f.handBack === 'DRAIN' && (k === `seat:${s}` || k.startsWith(`seat:${s}:`)));
-        if (relevant && (this.store[p].get(k)?.ts ?? -Infinity) < c.ts) return; // not drained
+    if (this.f.handBack === 'DRAIN_ALL') {
+      // Every write I ever made, MY OWN blocks included: a sale I confirmed DEGRADED while
+      // holding the peer's slot may exist only in my replica. Once the peer has its slot
+      // back it can take mine (if I die) and must not copy forward a view that lacks it.
+      for (const [k, c] of this.store[r])
+        if (!k.startsWith('beat:') && (this.store[p].get(k)?.ts ?? -Infinity) < c.ts) return;
+    } else
+      for (const s of SEATS) {
+        if (home(s) !== p) continue;
+        const mine = this.block(r, s);
+        // A block I never had or already moved on; ONE_STEP doesn't wait at all.
+        if (mine.owner !== p || this.f.handBack === 'ONE_STEP') continue;
+        for (const [k, c] of this.store[r]) {
+          const relevant =
+            k.startsWith(`blk:${s}:`) ||
+            (this.f.handBack === 'DRAIN' && (k === `seat:${s}` || k.startsWith(`seat:${s}:`)));
+          if (relevant && (this.store[p].get(k)?.ts ?? -Infinity) < c.ts) return; // not drained
+        }
       }
-    }
     this.witness[p] = { holder: p, epoch: this.witness[p].epoch + 1, rvn: this.witness[p].rvn + 1 };
     this.stats.handbacks++;
   }
@@ -373,7 +383,67 @@ export function run(f: Flags, sc: Scenario): { violation?: string; stats: World[
 
 const RUNS = Number(process.env.MODEL_RUNS ?? 5000);
 
+/**
+ * Found 29 Nov 2026 by the ±30 s full-protocol run (seed 466946745), shrunk by fast-check
+ * (skew 0): B sells its own s2 DEGRADED while A is down; B hands A's slot back with the
+ * sale still unreplicated (the gate only checked the RETURNED blocks); B crashes; A takes
+ * B's slot and resells s2 from its stale replica. ADR-0016.
+ */
+export const DEGRADED_HANDBACK_CX: Scenario = {
+  skewA: 0,
+  skewB: 0,
+  steps: [
+    ['crash', 'A'],
+    ['tick', 3],
+    ['tick', 17],
+    ['handback', 'B'],
+    ['tick', 4],
+    ['buy', 'B', 's2', 'u0'],
+    ['tick', 1],
+    ['handback', 'B'],
+    ['recover', 'A'],
+    ['crash', 'B'],
+    ['handback', 'A'],
+    ['release', 'A', 's0'],
+    ['buy', 'A', 's0', 'u0'],
+    ['tick', 1],
+    ['tick', 1],
+    ['release', 'A', 's0'],
+    ['handback', 'A'],
+    ['buy', 'A', 's0', 'u0'],
+    ['tick', 19],
+    ['isolate', 'A'],
+    ['buy', 'A', 's0', 'u0'],
+    ['buy', 'A', 's2', 'u1'],
+    ['tick', 1],
+    ['tick', 1],
+    ['crash', 'A'],
+    ['buy', 'A', 's0', 'u0'],
+    ['unisolate', 'A'],
+    ['tick', 1],
+    ['isolate', 'A'],
+    ['tick', 1],
+    ['tick', 1],
+    ['handback', 'A'],
+    ['handback', 'A'],
+    ['release', 'A', 's0'],
+    ['tick', 1],
+    ['buy', 'A', 's0', 'u0'],
+    ['recover', 'A'],
+    ['tick', 1],
+    ['tick', 1],
+    ['buy', 'A', 's0', 'u0'],
+  ],
+};
+
 describe('escrow protocol model (design §5)', () => {
+  it('regression: a DEGRADED sale must reach the peer before its slot is handed back (ADR-0016)', () => {
+    expect(run({ ...FULL, handBack: 'DRAIN' }, DEGRADED_HANDBACK_CX).violation).toBe(
+      's2 told to u0, u1',
+    );
+    expect(run(FULL, DEGRADED_HANDBACK_CX).violation).toBeUndefined();
+  });
+
   for (const [label, arb] of [
     ['±500 ms skew', scenario],
     ['±30 s skew', bigSkew],
