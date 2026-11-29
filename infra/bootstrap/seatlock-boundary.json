@@ -1,0 +1,37 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "CeilingForEveryAppRole",
+      "Effect": "Allow",
+      "Action": [
+        "dynamodb:*",
+        "sqs:*",
+        "states:StartExecution",
+        "lambda:InvokeFunction",
+        "logs:*",
+        "xray:*",
+        "cloudwatch:PutMetricData",
+        "secretsmanager:GetSecretValue",
+        "secretsmanager:DescribeSecret",
+        "ssm:*",
+        "ssmmessages:*",
+        "ec2messages:*",
+        "ec2:DescribeInstances",
+        "s3:GetObject",
+        "s3:PutObject",
+        "s3:ListBucket",
+        "s3:GetEncryptionConfiguration",
+        "tag:GetResources",
+        "kms:Decrypt"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "CiDeployRoleMayOnlyAssumeCdkRoles",
+      "Effect": "Allow",
+      "Action": ["sts:AssumeRole", "sts:TagSession"],
+      "Resource": "arn:aws:iam::${ACCOUNT}:role/cdk-hnb659fds-*"
+    }
+  ]
+}

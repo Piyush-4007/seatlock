@@ -1,4 +1,4 @@
-import { App, Aspects, Tags } from 'aws-cdk-lib';
+import { App, Aspects, CfnResource, Stack, Tags } from 'aws-cdk-lib';
 import { AwsSolutionsChecks } from 'cdk-nag';
 import { config, regionLabel } from './config.js';
 import { BootstrapStack } from './stacks/bootstrap-stack.js';
@@ -7,6 +7,7 @@ import { EdgeCertStack } from './stacks/edge-cert-stack.js';
 import { EdgeStack } from './stacks/edge-stack.js';
 import { LoadRunnerStack } from './stacks/load-runner-stack.js';
 import { MockGatewayStack } from './stacks/mock-gateway-stack.js';
+import { AuditStack } from './stacks/audit-stack.js';
 import { B3Stack } from './stacks/b3-stack.js';
 import { ChaosStack } from './stacks/chaos-stack.js';
 import { RegionalStack } from './stacks/regional-stack.js';
@@ -27,6 +28,11 @@ export function buildApp(app: App, opts: BuildOptions = {}) {
   const bootstrap = new BootstrapStack(app, 'Seatlock-Bootstrap', {
     env: { account: config.account, region: config.primaryRegion },
     description: 'Seatlock: GitHub OIDC deploy role (deployed manually once)',
+  });
+
+  const audit = new AuditStack(app, 'Seatlock-Audit', {
+    env: { account: config.account, region: config.primaryRegion },
+    description: 'Seatlock: multi-region CloudTrail trail (account audit log)',
   });
 
   const data = new DataStack(app, 'Seatlock-Data', {
@@ -97,9 +103,40 @@ export function buildApp(app: App, opts: BuildOptions = {}) {
     throttle: config.apiThrottle,
   });
 
+  // Every IAM role in the app carries the permissions boundary; the CloudFormation execution
+  // role may only create roles that do, so no deploy can mint an admin role (security.md §2).
+  // A validation hook, not an aspect: CDK creates the cross-region-reference custom resource
+  // roles in its prepare phase, after aspects run; validation runs after prepare and before
+  // the templates are written, so it sees every role.
+  const boundary = {
+    'Fn::Sub': `arn:\${AWS::Partition}:iam::\${AWS::AccountId}:policy/${config.boundaryPolicy}`,
+  };
+  for (const stack of app.node.children.filter((c): c is Stack => Stack.isStack(c))) {
+    stack.node.addValidation({
+      validate: () => {
+        for (const c of stack.node.findAll())
+          if (c instanceof CfnResource && c.cfnResourceType === 'AWS::IAM::Role')
+            c.addPropertyOverride('PermissionsBoundary', boundary);
+        return [];
+      },
+    });
+  }
+
   if (opts.nag ?? true) {
     Aspects.of(app).add(new AwsSolutionsChecks({ verbose: true }));
   }
 
-  return { bootstrap, data, gateway, regional, witness, edgeCert, edge, loadRunners, chaos, b3 };
+  return {
+    bootstrap,
+    audit,
+    data,
+    gateway,
+    regional,
+    witness,
+    edgeCert,
+    edge,
+    loadRunners,
+    chaos,
+    b3,
+  };
 }

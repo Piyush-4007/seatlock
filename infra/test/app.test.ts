@@ -232,18 +232,52 @@ describe('regional stacks', () => {
 describe('cdk-nag (AwsSolutions)', () => {
   it('reports no unsuppressed errors on any stack', () => {
     const app = newApp();
-    const { bootstrap, data, gateway, regional, edge, loadRunners, chaos, b3 } = buildApp(app, {
-      version: 'test',
-      nag: false,
-    });
+    const { bootstrap, data, gateway, regional, edge, loadRunners, chaos, b3, audit } = buildApp(
+      app,
+      {
+        version: 'test',
+        nag: false,
+      },
+    );
     Aspects.of(app).add(new AwsSolutionsChecks());
-    for (const stack of [bootstrap, data, gateway, ...regional, edge, loadRunners, chaos, b3]) {
+    for (const stack of [
+      bootstrap,
+      data,
+      gateway,
+      ...regional,
+      edge,
+      loadRunners,
+      chaos,
+      b3,
+      audit,
+    ]) {
       const errors = Annotations.fromStack(stack).findError(
         '*',
         Match.stringLikeRegexp('AwsSolutions-.*'),
       );
       expect(errors.map((e) => `${e.id}: ${String(e.entry.data)}`)).toEqual([]);
     }
+  });
+});
+
+describe('least-privilege deploys (security.md §2)', () => {
+  it('every IAM role in every stack carries the seatlock-boundary permissions boundary', () => {
+    const app = newApp();
+    const stacks = buildApp(app, { version: 'test', nag: false });
+    const all = Object.values(stacks).flatMap((s) => (Array.isArray(s) ? s : [s]));
+    let roles = 0;
+    for (const stack of all) {
+      for (const [id, r] of Object.entries(
+        Template.fromStack(stack).findResources('AWS::IAM::Role'),
+      )) {
+        roles++;
+        const pb = (r as { Properties: { PermissionsBoundary?: { 'Fn::Sub': string } } }).Properties
+          .PermissionsBoundary;
+        expect(pb?.['Fn::Sub'], `${stack.stackName}/${id}`).toMatch(/:policy\/seatlock-boundary$/);
+      }
+    }
+    // includes CDK's cross-region-reference custom resource roles (Edge, EdgeCert)
+    expect(roles).toBeGreaterThanOrEqual(29);
   });
 });
 

@@ -1,0 +1,155 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1240 900" font-family="system-ui,-apple-system,Segoe UI,sans-serif" role="img" aria-label="Seatlock architecture"><defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#7b8496"/></marker></defs><rect width="1240" height="900" fill="#fff"/><text x="30" y="34" font-size="18" font-weight="700" fill="#1d2433" text-anchor="start">Seatlock: two regions sell the same seats, one writer per seat</text>
+<text x="30" y="54" font-size="12" font-weight="400" fill="#5b6477" text-anchor="start">Every seat block has exactly one owning region per epoch; a witness in a third region decides who owns a dead region’s blocks.</text>
+<rect x="30" y="80" width="150" height="58" rx="6" fill="#fff" stroke="#cfd4de"/>
+<rect x="30" y="80" width="6" height="58" rx="3" fill="#5A6B86"/>
+<text x="46" y="100" font-size="13" font-weight="600" fill="#1d2433" text-anchor="start">Buyers</text>
+<text x="46" y="117" font-size="11" font-weight="400" fill="#5b6477" text-anchor="start">browser / app</text>
+<rect x="230" y="80" width="330" height="58" rx="6" fill="#fff" stroke="#cfd4de"/>
+<rect x="230" y="80" width="6" height="58" rx="3" fill="#8C4FFF"/>
+<text x="246" y="100" font-size="13" font-weight="600" fill="#1d2433" text-anchor="start">CloudFront · tickets.seatlock.link</text>
+<text x="246" y="117" font-size="11" font-weight="400" fill="#5b6477" text-anchor="start">edge function rejects unadmitted holds (KVS key)</text>
+<text x="246" y="131" font-size="11" font-weight="400" fill="#5b6477" text-anchor="start">event pages cached 5 s</text>
+<rect x="610" y="80" width="300" height="58" rx="6" fill="#fff" stroke="#cfd4de"/>
+<rect x="610" y="80" width="6" height="58" rx="3" fill="#8C4FFF"/>
+<text x="626" y="100" font-size="13" font-weight="600" fill="#1d2433" text-anchor="start">Route 53 · api.seatlock.link</text>
+<text x="626" y="117" font-size="11" font-weight="400" fill="#5b6477" text-anchor="start">latency routing + health checks:</text>
+<text x="626" y="131" font-size="11" font-weight="400" fill="#5b6477" text-anchor="start">a dead region drops out of DNS</text>
+<rect x="960" y="80" width="250" height="58" rx="6" fill="#fff" stroke="#cfd4de"/>
+<rect x="960" y="80" width="6" height="58" rx="3" fill="#5A6B86"/>
+<text x="976" y="100" font-size="13" font-weight="600" fill="#1d2433" text-anchor="start">Mock payment gateway</text>
+<text x="976" y="117" font-size="11" font-weight="400" fill="#5b6477" text-anchor="start">gw.seatlock.link · stands in for a PSP</text>
+<text x="976" y="131" font-size="11" font-weight="400" fill="#5b6477" text-anchor="start">intents, signed webhooks</text>
+<path d="M 180 109 L 230 109" fill="none" stroke="#7b8496" stroke-width="1.6" marker-end="url(#ah)"/>
+<path d="M 560 109 L 610 109" fill="none" stroke="#7b8496" stroke-width="1.6" marker-end="url(#ah)"/>
+<rect x="30" y="190" width="560" height="520" rx="10" fill="#f5f7fb" stroke="#b9c1d0" stroke-dasharray="6 4"/>
+<text x="574" y="212" font-size="14" font-weight="700" fill="#1d2433" text-anchor="end">Mumbai · ap-south-1</text>
+<text x="574" y="228" font-size="11" font-weight="400" fill="#5b6477" text-anchor="end">selling region</text>
+<rect x="50" y="240" width="240" height="58" rx="6" fill="#fff" stroke="#cfd4de"/>
+<rect x="50" y="240" width="6" height="58" rx="3" fill="#8C4FFF"/>
+<text x="66" y="260" font-size="13" font-weight="600" fill="#1d2433" text-anchor="start">API Gateway (HTTP API)</text>
+<text x="66" y="277" font-size="11" font-weight="400" fill="#5b6477" text-anchor="start">throttled · api-mum.seatlock.link</text>
+<rect x="330" y="240" width="240" height="58" rx="6" fill="#fff" stroke="#cfd4de"/>
+<rect x="330" y="240" width="6" height="58" rx="3" fill="#E7157B"/>
+<text x="346" y="260" font-size="13" font-weight="600" fill="#1d2433" text-anchor="start">SQS · webhook queue + DLQ</text>
+<text x="346" y="277" font-size="11" font-weight="400" fill="#5b6477" text-anchor="start">duplicates are no-ops (order state)</text>
+<rect x="50" y="330" width="240" height="58" rx="6" fill="#fff" stroke="#cfd4de"/>
+<rect x="50" y="330" width="6" height="58" rx="3" fill="#ED7100"/>
+<text x="66" y="350" font-size="13" font-weight="600" fill="#1d2433" text-anchor="start">Lambda · api</text>
+<text x="66" y="367" font-size="11" font-weight="400" fill="#5b6477" text-anchor="start">queue · holds · orders · webhooks</text>
+<rect x="330" y="330" width="240" height="58" rx="6" fill="#fff" stroke="#cfd4de"/>
+<rect x="330" y="330" width="6" height="58" rx="3" fill="#ED7100"/>
+<text x="346" y="350" font-size="13" font-weight="600" fill="#1d2433" text-anchor="start">Lambda · webhook-worker</text>
+<text x="346" y="367" font-size="11" font-weight="400" fill="#5b6477" text-anchor="start">paid → SOLD → confirm only once</text>
+<text x="346" y="381" font-size="11" font-weight="400" fill="#5b6477" text-anchor="start">the peer replica shows SOLD</text>
+<rect x="50" y="420" width="150" height="58" rx="6" fill="#fff" stroke="#cfd4de"/>
+<rect x="50" y="420" width="6" height="58" rx="3" fill="#DD344C"/>
+<text x="66" y="440" font-size="13" font-weight="600" fill="#1d2433" text-anchor="start">Secrets Manager</text>
+<text x="66" y="457" font-size="11" font-weight="400" fill="#5b6477" text-anchor="start">3 keys, replicated</text>
+<rect x="410" y="420" width="160" height="58" rx="6" fill="#fff" stroke="#cfd4de"/>
+<rect x="410" y="420" width="6" height="58" rx="3" fill="#E7157B"/>
+<text x="426" y="440" font-size="13" font-weight="600" fill="#1d2433" text-anchor="start">Step Functions</text>
+<text x="426" y="457" font-size="11" font-weight="400" fill="#5b6477" text-anchor="start">refund workflow</text>
+<rect x="50" y="520" width="520" height="64" rx="6" fill="#fff" stroke="#cfd4de"/>
+<rect x="50" y="520" width="6" height="64" rx="3" fill="#C925D1"/>
+<text x="66" y="540" font-size="13" font-weight="600" fill="#1d2433" text-anchor="start">DynamoDB global table replica · seatlock</text>
+<text x="66" y="557" font-size="11" font-weight="400" fill="#5b6477" text-anchor="start">block ownership + seats per epoch, holds, orders, queue shards</text>
+<text x="66" y="571" font-size="11" font-weight="400" fill="#5b6477" text-anchor="start">on demand · PITR · deletion protection</text>
+<rect x="50" y="620" width="520" height="64" rx="6" fill="#fff" stroke="#cfd4de"/>
+<rect x="50" y="620" width="6" height="64" rx="3" fill="#ED7100"/>
+<text x="66" y="640" font-size="13" font-weight="600" fill="#1d2433" text-anchor="start">EventBridge Scheduler → Lambda: lease loop · sweeper · reconciler</text>
+<text x="66" y="657" font-size="11" font-weight="400" fill="#5b6477" text-anchor="start">lease renews at the witness every 4 s while a sale is armed,</text>
+<text x="66" y="671" font-size="11" font-weight="400" fill="#5b6477" text-anchor="start">only while this region’s own /health answers; takes over a dead peer</text>
+<path d="M 170 298 L 170 330" fill="none" stroke="#7b8496" stroke-width="1.6" marker-end="url(#ah)"/>
+<path d="M 290 345 L 310 345 L 310 269 L 330 269" fill="none" stroke="#7b8496" stroke-width="1.6" marker-end="url(#ah)"/>
+<text x="304" y="312" font-size="10" font-weight="500" fill="#5b6477" text-anchor="end">enqueue</text>
+<path d="M 450 298 L 450 330" fill="none" stroke="#7b8496" stroke-width="1.6" marker-end="url(#ah)"/>
+<path d="M 245 388 L 245 520" fill="none" stroke="#7b8496" stroke-width="1.6" marker-end="url(#ah)"/>
+<text x="237" y="497" font-size="11" font-weight="500" fill="#5b6477" text-anchor="end">TransactWriteItems:</text>
+<text x="237" y="510" font-size="11" font-weight="500" fill="#5b6477" text-anchor="end">owner + fence checked</text>
+<path d="M 360 388 L 360 520" fill="none" stroke="#7b8496" stroke-width="1.6" marker-end="url(#ah)"/>
+<path d="M 490 388 L 490 420" fill="none" stroke="#7b8496" stroke-width="1.6" marker-end="url(#ah)"/>
+<path d="M 310 620 L 310 584" fill="none" stroke="#7b8496" stroke-width="1.6" marker-end="url(#ah)"/>
+<rect x="650" y="190" width="560" height="520" rx="10" fill="#f5f7fb" stroke="#b9c1d0" stroke-dasharray="6 4"/>
+<text x="1194" y="212" font-size="14" font-weight="700" fill="#1d2433" text-anchor="end">Hyderabad · ap-south-2</text>
+<text x="1194" y="228" font-size="11" font-weight="400" fill="#5b6477" text-anchor="end">selling region</text>
+<rect x="670" y="240" width="240" height="58" rx="6" fill="#fff" stroke="#cfd4de"/>
+<rect x="670" y="240" width="6" height="58" rx="3" fill="#8C4FFF"/>
+<text x="686" y="260" font-size="13" font-weight="600" fill="#1d2433" text-anchor="start">API Gateway (HTTP API)</text>
+<text x="686" y="277" font-size="11" font-weight="400" fill="#5b6477" text-anchor="start">throttled · api-hyd.seatlock.link</text>
+<rect x="950" y="240" width="240" height="58" rx="6" fill="#fff" stroke="#cfd4de"/>
+<rect x="950" y="240" width="6" height="58" rx="3" fill="#E7157B"/>
+<text x="966" y="260" font-size="13" font-weight="600" fill="#1d2433" text-anchor="start">SQS · webhook queue + DLQ</text>
+<text x="966" y="277" font-size="11" font-weight="400" fill="#5b6477" text-anchor="start">duplicates are no-ops (order state)</text>
+<rect x="670" y="330" width="240" height="58" rx="6" fill="#fff" stroke="#cfd4de"/>
+<rect x="670" y="330" width="6" height="58" rx="3" fill="#ED7100"/>
+<text x="686" y="350" font-size="13" font-weight="600" fill="#1d2433" text-anchor="start">Lambda · api</text>
+<text x="686" y="367" font-size="11" font-weight="400" fill="#5b6477" text-anchor="start">queue · holds · orders · webhooks</text>
+<rect x="950" y="330" width="240" height="58" rx="6" fill="#fff" stroke="#cfd4de"/>
+<rect x="950" y="330" width="6" height="58" rx="3" fill="#ED7100"/>
+<text x="966" y="350" font-size="13" font-weight="600" fill="#1d2433" text-anchor="start">Lambda · webhook-worker</text>
+<text x="966" y="367" font-size="11" font-weight="400" fill="#5b6477" text-anchor="start">paid → SOLD → confirm only once</text>
+<text x="966" y="381" font-size="11" font-weight="400" fill="#5b6477" text-anchor="start">the peer replica shows SOLD</text>
+<rect x="670" y="420" width="150" height="58" rx="6" fill="#fff" stroke="#cfd4de"/>
+<rect x="670" y="420" width="6" height="58" rx="3" fill="#DD344C"/>
+<text x="686" y="440" font-size="13" font-weight="600" fill="#1d2433" text-anchor="start">Secrets Manager</text>
+<text x="686" y="457" font-size="11" font-weight="400" fill="#5b6477" text-anchor="start">3 keys, replicated</text>
+<rect x="1030" y="420" width="160" height="58" rx="6" fill="#fff" stroke="#cfd4de"/>
+<rect x="1030" y="420" width="6" height="58" rx="3" fill="#E7157B"/>
+<text x="1046" y="440" font-size="13" font-weight="600" fill="#1d2433" text-anchor="start">Step Functions</text>
+<text x="1046" y="457" font-size="11" font-weight="400" fill="#5b6477" text-anchor="start">refund workflow</text>
+<rect x="670" y="520" width="520" height="64" rx="6" fill="#fff" stroke="#cfd4de"/>
+<rect x="670" y="520" width="6" height="64" rx="3" fill="#C925D1"/>
+<text x="686" y="540" font-size="13" font-weight="600" fill="#1d2433" text-anchor="start">DynamoDB global table replica · seatlock</text>
+<text x="686" y="557" font-size="11" font-weight="400" fill="#5b6477" text-anchor="start">block ownership + seats per epoch, holds, orders, queue shards</text>
+<text x="686" y="571" font-size="11" font-weight="400" fill="#5b6477" text-anchor="start">on demand · PITR · deletion protection</text>
+<rect x="670" y="620" width="520" height="64" rx="6" fill="#fff" stroke="#cfd4de"/>
+<rect x="670" y="620" width="6" height="64" rx="3" fill="#ED7100"/>
+<text x="686" y="640" font-size="13" font-weight="600" fill="#1d2433" text-anchor="start">EventBridge Scheduler → Lambda: lease loop · sweeper · reconciler</text>
+<text x="686" y="657" font-size="11" font-weight="400" fill="#5b6477" text-anchor="start">lease renews at the witness every 4 s while a sale is armed,</text>
+<text x="686" y="671" font-size="11" font-weight="400" fill="#5b6477" text-anchor="start">only while this region’s own /health answers; takes over a dead peer</text>
+<path d="M 790 298 L 790 330" fill="none" stroke="#7b8496" stroke-width="1.6" marker-end="url(#ah)"/>
+<path d="M 910 345 L 930 345 L 930 269 L 950 269" fill="none" stroke="#7b8496" stroke-width="1.6" marker-end="url(#ah)"/>
+<text x="924" y="312" font-size="10" font-weight="500" fill="#5b6477" text-anchor="end">enqueue</text>
+<path d="M 1070 298 L 1070 330" fill="none" stroke="#7b8496" stroke-width="1.6" marker-end="url(#ah)"/>
+<path d="M 865 388 L 865 520" fill="none" stroke="#7b8496" stroke-width="1.6" marker-end="url(#ah)"/>
+<text x="857" y="497" font-size="11" font-weight="500" fill="#5b6477" text-anchor="end">TransactWriteItems:</text>
+<text x="857" y="510" font-size="11" font-weight="500" fill="#5b6477" text-anchor="end">owner + fence checked</text>
+<path d="M 980 388 L 980 520" fill="none" stroke="#7b8496" stroke-width="1.6" marker-end="url(#ah)"/>
+<path d="M 1110 388 L 1110 420" fill="none" stroke="#7b8496" stroke-width="1.6" marker-end="url(#ah)"/>
+<path d="M 930 620 L 930 584" fill="none" stroke="#7b8496" stroke-width="1.6" marker-end="url(#ah)"/>
+<path d="M 760 138 L 760 165 L 150 165 L 150 240" fill="none" stroke="#7b8496" stroke-width="1.6" marker-end="url(#ah)"/>
+<path d="M 760 165 L 770 165 L 770 240" fill="none" stroke="#7b8496" stroke-width="1.6" marker-end="url(#ah)"/>
+<text x="455" y="160" font-size="11" font-weight="500" fill="#5b6477" text-anchor="middle">nearest healthy region</text>
+<path d="M 1085 138 L 1085 190" fill="none" stroke="#7b8496" stroke-width="1.6" stroke-dasharray="5 4" marker-end="url(#ah)"/>
+<text x="1093" y="180" font-size="10" font-weight="500" fill="#5b6477" text-anchor="start">webhooks to both</text>
+<path d="M 570 552 L 670 552" fill="none" stroke="#C925D1" stroke-width="1.6" marker-start="url(#ah)" marker-end="url(#ah)"/>
+<text x="620" y="540" font-size="11" font-weight="600" fill="#C925D1" text-anchor="middle">async</text>
+<text x="620" y="572" font-size="11" font-weight="600" fill="#C925D1" text-anchor="middle">replication</text>
+<path d="M 570 269 L 670 269" fill="none" stroke="#7b8496" stroke-width="1.6" stroke-dasharray="5 4" marker-start="url(#ah)" marker-end="url(#ah)"/>
+<text x="620" y="257" font-size="10" font-weight="500" fill="#5b6477" text-anchor="middle">forward</text>
+<text x="620" y="288" font-size="10" font-weight="500" fill="#5b6477" text-anchor="middle">to owner</text>
+<rect x="400" y="740" width="440" height="120" rx="10" fill="#f5f7fb" stroke="#b9c1d0" stroke-dasharray="6 4"/>
+<text x="824" y="762" font-size="14" font-weight="700" fill="#1d2433" text-anchor="end">Singapore · ap-southeast-1</text>
+<text x="824" y="778" font-size="11" font-weight="400" fill="#5b6477" text-anchor="end">witness region</text>
+<rect x="420" y="784" width="400" height="58" rx="6" fill="#fff" stroke="#cfd4de"/>
+<rect x="420" y="784" width="6" height="58" rx="3" fill="#C925D1"/>
+<text x="436" y="804" font-size="13" font-weight="600" fill="#1d2433" text-anchor="start">DynamoDB table · seatlock-witness</text>
+<text x="436" y="821" font-size="11" font-weight="400" fill="#5b6477" text-anchor="start">leases + fences: conditional writes (compare-and-set)</text>
+<text x="436" y="835" font-size="11" font-weight="400" fill="#5b6477" text-anchor="start">so a network split can never make two owners</text>
+<path d="M 300 684 L 300 812 L 420 812" fill="none" stroke="#7b8496" stroke-width="1.6" marker-end="url(#ah)"/>
+<path d="M 920 684 L 920 812 L 820 812" fill="none" stroke="#7b8496" stroke-width="1.6" marker-end="url(#ah)"/>
+<text x="308" y="730" font-size="11" font-weight="500" fill="#5b6477" text-anchor="start">renew / take over</text>
+<text x="912" y="730" font-size="11" font-weight="500" fill="#5b6477" text-anchor="end">renew / take over</text>
+<rect x="30" y="878" width="10" height="10" rx="2" fill="#8C4FFF"/>
+<text x="45" y="887" font-size="11" font-weight="400" fill="#5b6477" text-anchor="start">Networking</text>
+<rect x="122.0" y="878" width="10" height="10" rx="2" fill="#ED7100"/>
+<text x="137.0" y="887" font-size="11" font-weight="400" fill="#5b6477" text-anchor="start">Compute</text>
+<rect x="195.4" y="878" width="10" height="10" rx="2" fill="#C925D1"/>
+<text x="210.4" y="887" font-size="11" font-weight="400" fill="#5b6477" text-anchor="start">Database</text>
+<rect x="275.0" y="878" width="10" height="10" rx="2" fill="#E7157B"/>
+<text x="290.0" y="887" font-size="11" font-weight="400" fill="#5b6477" text-anchor="start">App integration</text>
+<rect x="398.0" y="878" width="10" height="10" rx="2" fill="#DD344C"/>
+<text x="413.0" y="887" font-size="11" font-weight="400" fill="#5b6477" text-anchor="start">Security</text>
+<rect x="477.6" y="878" width="10" height="10" rx="2" fill="#5A6B86"/>
+<text x="492.6" y="887" font-size="11" font-weight="400" fill="#5b6477" text-anchor="start">Outside AWS / test double</text>
+<text x="1210" y="887" font-size="11" font-weight="400" fill="#5b6477" text-anchor="end">Deploy: GitHub Actions → OIDC (no keys) → CDK, cdk-nag gate</text></svg>

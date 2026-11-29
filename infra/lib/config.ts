@@ -70,6 +70,15 @@ export const config = {
   },
   /** CDK default bootstrap qualifier; the deploy role may only assume these roles. */
   cdkQualifier: 'hnb659fds',
+  /**
+   * Least-privilege deploys (docs/security.md §2). Both are customer-managed policies created
+   * once by infra/bootstrap/harden.sh, before `cdk bootstrap`:
+   *  - cfnExecPolicy replaces AdministratorAccess on the CDK CloudFormation execution role;
+   *    it may only create roles that carry the boundary.
+   *  - boundaryPolicy is the permissions boundary on EVERY role this app creates (app.ts).
+   */
+  cfnExecPolicy: 'seatlock-cfn-exec',
+  boundaryPolicy: 'seatlock-boundary',
 } as const;
 
 export type SellingRegion = (typeof config.sellingRegions)[number];
