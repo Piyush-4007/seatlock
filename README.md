@@ -4,6 +4,8 @@
 
 Two AWS regions in India (Mumbai `ap-south-1`, Hyderabad `ap-south-2`) both take bookings for the same seats, on DynamoDB global tables, where concurrent writes normally resolve as _last writer wins_. Seatlock's **seat-escrow protocol** gives every block of seats exactly one writing region at a time (leases at a witness in a third region, fencing, epochs, replicate-before-confirm), so overselling is impossible by construction while both regions stay fast and either can take over from the other.
 
+**Live site: [seatlock.link](https://seatlock.link)**, with a second-by-second replay of a region being killed mid-sale and the live status of both regions.
+
 ![Tickets sold per design for 1,000 seats](docs/img/oversell.svg)
 
 ## Architecture
@@ -84,12 +86,13 @@ TypeScript · AWS CDK · Lambda (ARM64) · API Gateway HTTP API · DynamoDB glob
 ## Repo layout
 
 ```
-infra/        CDK app: 11 stacks (data, regional ×2, witness, edge, mock gateway, test-only stacks)
+infra/        CDK app: 13 stacks (data, regional ×2, witness, edge, site, audit, mock gateway, test-only stacks)
 services/     booking service (Lambda handlers, escrow protocol, saga) + shared code
 mock-gateway/ payment gateway double with fault injection
 loadtest/     k6 scripts, runner driver, history checker, cost model, benchmark
 chaos/        region kill, skew/lag hooks, drill driver and reports
 docs/         design, ADRs, results, runbooks, Well-Architected, security
+site/         showcase site (static; deployed by the Seatlock-Site stack)
 ```
 
 ---

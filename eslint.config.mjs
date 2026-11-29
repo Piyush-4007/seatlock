@@ -22,6 +22,25 @@ export default tseslint.config(
     },
   },
   {
+    // The showcase site runs in browsers (no bundler, no Node).
+    files: ['site/**/*.js'],
+    languageOptions: {
+      globals: Object.fromEntries(
+        [
+          'document',
+          'window',
+          'fetch',
+          'setTimeout',
+          'clearTimeout',
+          'setInterval',
+          'AbortController',
+          'requestAnimationFrame',
+          'IntersectionObserver',
+        ].map((g) => [g, 'readonly']),
+      ),
+    },
+  },
+  {
     files: ['infra/edge/**/*.js'],
     languageOptions: { globals: { console: 'readonly' } },
   },

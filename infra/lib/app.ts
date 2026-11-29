@@ -11,6 +11,7 @@ import { AuditStack } from './stacks/audit-stack.js';
 import { B3Stack } from './stacks/b3-stack.js';
 import { ChaosStack } from './stacks/chaos-stack.js';
 import { RegionalStack } from './stacks/regional-stack.js';
+import { SiteStack } from './stacks/site-stack.js';
 import { WitnessStack } from './stacks/witness-stack.js';
 
 export interface BuildOptions {
@@ -77,6 +78,12 @@ export function buildApp(app: App, opts: BuildOptions = {}) {
   });
   for (const r of regional) edge.addDependency(r);
 
+  // Showcase site at the apex (us-east-1: certificate, bucket and distribution together).
+  const site = new SiteStack(app, 'Seatlock-Site', {
+    env: { account: config.account, region: 'us-east-1' },
+    description: 'Seatlock: showcase site at seatlock.link (S3 + CloudFront)',
+  });
+
   // Test-only: k6 load generators. Deployed for a load-test session, destroyed after.
   const loadRunners = new LoadRunnerStack(app, 'Seatlock-LoadRunners', {
     env: { account: config.account, region: config.primaryRegion },
@@ -129,6 +136,7 @@ export function buildApp(app: App, opts: BuildOptions = {}) {
   return {
     bootstrap,
     audit,
+    site,
     data,
     gateway,
     regional,

@@ -221,3 +221,38 @@ parts.push(
 );
 writeFileSync(new URL(`${name}-failover.svg`, here), parts.join('\n'));
 console.log(`graph: chaos/results/${name}-failover.svg`);
+
+// ---- replay for the showcase site (site/data/<name>.json): seats held per second -------
+const nSec = Math.ceil((t1 - t0) / 1000);
+const perSecond = (p: (o: Op) => boolean) => {
+  const b = new Array<number>(nSec).fill(0);
+  for (const o of holds) if (p(o)) b[Math.floor((o.at - t0) / 1000)]! += 1;
+  return b;
+};
+const sec = (t: number | undefined) =>
+  t === undefined || !Number.isFinite(t) ? null : Math.round((t - t0) / 100) / 10;
+const replay = {
+  name,
+  run: runDir,
+  note: 'Seats put on hold per second, from k6 client histories; event times from the 1 Hz watcher and the drill log. Seconds from load start.',
+  seconds: nSec,
+  series: {
+    hydByHyd: perSecond((o) => !isMum(o)),
+    mumByMum: perSecond((o) => isMum(o) && o.rg === 'ap-south-1'),
+    mumByHyd: perSecond((o) => isMum(o) && o.rg === 'ap-south-2'),
+  },
+  events: {
+    kill: sec(kill),
+    mumbaiFenceLapsed: sec(fenceLapsed),
+    hyderabadTookSlot: sec(takenOver),
+    firstMumbaiSeatSoldByHyderabad: sec(firstMumSeatBySurvivor),
+    restore: sec(restore),
+    slotBackHome: sec(slotHome ?? handBackDone),
+    firstSaleByMumbaiAfterHandBack: sec(firstMumSeatAfterHandBack),
+    route53MarkedMumbaiUnhealthy: sec(r53Out),
+  },
+  orders: states,
+  seatsHeldByBothRegionsAfterFault: heldByBothAfterFault,
+};
+writeFileSync(new URL(`${name}-replay.json`, here), JSON.stringify(replay));
+console.log(`replay: chaos/results/${name}-replay.json`);

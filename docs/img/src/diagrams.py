@@ -8,6 +8,7 @@ from pathlib import Path
 from xml.sax.saxutils import escape
 
 OUT = Path(__file__).resolve().parent.parent
+SITE = OUT.parent.parent / 'site' / 'img'
 
 C = {
     'net': '#8C4FFF',  # networking & content delivery
@@ -78,7 +79,10 @@ class Svg:
             f'fill="{LINE}"/></marker></defs>'
             f'<rect width="{self.w}" height="{self.h}" fill="#fff"/>'
         )
-        (OUT / name).write_text(head + '\n'.join(self.parts) + '</svg>\n', encoding='utf-8')
+        svg = head + '\n'.join(self.parts) + '</svg>\n'
+        for d in (OUT, SITE):  # docs (README) and the showcase site
+            d.mkdir(parents=True, exist_ok=True)
+            (d / name).write_text(svg, encoding='utf-8', newline='\n')
 
 
 def architecture():

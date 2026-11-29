@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1240 520" font-family="system-ui,-apple-system,Segoe UI,sans-serif" role="img" aria-label="Seatlock region failover timeline"><defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#7b8496"/></marker></defs><rect width="1240" height="520" fill="#fff"/><text x="30" y="34" font-size="18" font-weight="700" fill="#1d2433" text-anchor="start">When Mumbai dies mid-sale (measured, drill 3)</text>
+<text x="30" y="54" font-size="12" font-weight="400" fill="#5b6477" text-anchor="start">No seat has two writers at any moment: Mumbai fences itself before Hyderabad may take its blocks.</text>
+<line x1="200" x2="1200" y1="120" y2="120" stroke="#d8dde6" stroke-width="2"/>
+<text x="30" y="125" font-size="13" font-weight="700" fill="#1d2433" text-anchor="start">Mumbai</text>
+<line x1="200" x2="1200" y1="230" y2="230" stroke="#d8dde6" stroke-width="2"/>
+<text x="30" y="235" font-size="13" font-weight="700" fill="#1d2433" text-anchor="start">Witness (Singapore)</text>
+<line x1="200" x2="1200" y1="340" y2="340" stroke="#d8dde6" stroke-width="2"/>
+<text x="30" y="345" font-size="13" font-weight="700" fill="#1d2433" text-anchor="start">Hyderabad</text>
+<line x1="200" x2="1200" y1="440" y2="440" stroke="#d8dde6" stroke-width="2"/>
+<text x="30" y="445" font-size="13" font-weight="700" fill="#1d2433" text-anchor="start">Route 53</text>
+<line x1="1089.8" x2="1095.8" y1="446" y2="434" stroke="#5b6477" stroke-width="1.5"/>
+<line x1="1095.8" x2="1101.8" y1="446" y2="434" stroke="#5b6477" stroke-width="1.5"/>
+<line x1="200" x2="200" y1="80" y2="470" stroke="#eef1f5"/>
+<text x="200" y="488" font-size="11" font-weight="400" fill="#5b6477" text-anchor="middle">0 s</text>
+<line x1="420" x2="420" y1="80" y2="470" stroke="#eef1f5"/>
+<text x="420" y="488" font-size="11" font-weight="400" fill="#5b6477" text-anchor="middle">10 s</text>
+<line x1="640" x2="640" y1="80" y2="470" stroke="#eef1f5"/>
+<text x="640" y="488" font-size="11" font-weight="400" fill="#5b6477" text-anchor="middle">20 s</text>
+<line x1="860" x2="860" y1="80" y2="470" stroke="#eef1f5"/>
+<text x="860" y="488" font-size="11" font-weight="400" fill="#5b6477" text-anchor="middle">30 s</text>
+<line x1="1080" x2="1080" y1="80" y2="470" stroke="#eef1f5"/>
+<text x="1080" y="488" font-size="11" font-weight="400" fill="#5b6477" text-anchor="middle">40 s</text>
+<text x="1192.0" y="488" font-size="11" font-weight="400" fill="#5b6477" text-anchor="middle">~2 min</text>
+<rect x="200" y="110" width="1" height="20" fill="#ED7100"/>
+<rect x="200" y="112" width="440" height="16" fill="#f3c9a5"/>
+<rect x="640" y="112" width="560" height="16" fill="#e6e9ef"/>
+<text x="420" y="124" font-size="11" font-weight="600" fill="#1d2433" text-anchor="middle">API dead; lease loop still alive</text>
+<text x="860" y="124" font-size="11" font-weight="600" fill="#5b6477" text-anchor="middle">fenced: cannot write any seat</text>
+<rect x="200" y="332" width="748" height="16" fill="#f3c9a5"/>
+<rect x="948" y="330" width="252" height="20" fill="#ED7100"/>
+<text x="574" y="344" font-size="11" font-weight="600" fill="#1d2433" text-anchor="middle">sells its own blocks</text>
+<text x="960" y="344" font-size="11" font-weight="600" fill="#fff" text-anchor="start">sells every block</text>
+<circle cx="200" cy="120" r="6" fill="#fff" stroke="#1d2433" stroke-width="2"/>
+<text x="200" y="102" font-size="12" font-weight="700" fill="#1d2433" text-anchor="middle">0 s</text>
+<text x="200" y="88" font-size="11" font-weight="400" fill="#5b6477" text-anchor="middle">Mumbai API stops answering</text>
+<circle cx="376" cy="230" r="6" fill="#fff" stroke="#1d2433" stroke-width="2"/>
+<text x="376" y="256" font-size="12" font-weight="700" fill="#1d2433" text-anchor="middle">~8 s</text>
+<text x="376" y="270" font-size="11" font-weight="400" fill="#5b6477" text-anchor="middle">two failed self-probes: renewals stop (ADR-0014)</text>
+<circle cx="640" cy="230" r="6" fill="#fff" stroke="#1d2433" stroke-width="2"/>
+<text x="640" y="212" font-size="12" font-weight="700" fill="#1d2433" text-anchor="middle">20 s</text>
+<text x="640" y="198" font-size="11" font-weight="400" fill="#5b6477" text-anchor="middle">Mumbai’s fence lapses</text>
+<circle cx="882" cy="230" r="6" fill="#fff" stroke="#1d2433" stroke-width="2"/>
+<text x="882" y="256" font-size="12" font-weight="700" fill="#1d2433" text-anchor="middle">31 s</text>
+<text x="882" y="270" font-size="11" font-weight="400" fill="#5b6477" text-anchor="middle">Hyderabad CAS on the unchanged lease: slot is its</text>
+<circle cx="948" cy="340" r="6" fill="#fff" stroke="#1d2433" stroke-width="2"/>
+<text x="948" y="366" font-size="12" font-weight="700" fill="#1d2433" text-anchor="middle">34 s</text>
+<text x="948" y="380" font-size="11" font-weight="400" fill="#5b6477" text-anchor="middle">first sale of a Mumbai block</text>
+<circle cx="1192.0" cy="440" r="6" fill="#fff" stroke="#1d2433" stroke-width="2"/>
+<text x="1200.0" y="422" font-size="12" font-weight="700" fill="#1d2433" text-anchor="end">~2 min</text>
+<text x="1200.0" y="408" font-size="11" font-weight="400" fill="#5b6477" text-anchor="end">health check fails: api.seatlock.link → Hyderabad only</text>
+<path d="M 882 278 L 882 328" fill="none" stroke="#C925D1" stroke-width="1.6" marker-end="url(#ah)"/>
+<text x="1200" y="512" font-size="11" font-weight="500" fill="#5b6477" text-anchor="end">Game day (all faults at once): RTO 26.1 s · kill drills: 34 s · 0 double sales in every run</text></svg>

@@ -223,16 +223,25 @@ async function route(e: APIGatewayProxyEventV2): Promise<APIGatewayProxyStructur
     // Route 53 drops a region from api.seatlock.link when this answers 503 (taken over).
     const fence = MULTI ? await fenceStatus(deps.ddb, deps.table, deps.region) : undefined;
     const takenOver = fence?.status === 'TAKEN_OVER';
-    return json(takenOver ? 503 : 200, {
-      ok: !takenOver,
-      region: deps.region,
-      version: process.env.SEATLOCK_VERSION,
-      ...(fence
-        ? {
-            fence: { status: fence.status, validForMs: Math.max(0, fence.validUntil - Date.now()) },
-          }
-        : {}),
-    });
+    return json(
+      takenOver ? 503 : 200,
+      {
+        ok: !takenOver,
+        region: deps.region,
+        version: process.env.SEATLOCK_VERSION,
+        ...(fence
+          ? {
+              fence: {
+                status: fence.status,
+                validForMs: Math.max(0, fence.validUntil - Date.now()),
+              },
+            }
+          : {}),
+      },
+      // The showcase site (seatlock.link) shows both regions' live status. Simple GET, no
+      // credentials, so no preflight; only this read-only route is opened to it.
+      { 'access-control-allow-origin': 'https://seatlock.link' },
+    );
   }
 
   // ---- public, edge-cacheable event info -----------------------------------

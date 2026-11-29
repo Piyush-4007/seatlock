@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 400" font-family="system-ui,-apple-system,Segoe UI,sans-serif" role="img" aria-label="Tickets sold per design for 1,000 seats"><defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#7b8496"/></marker></defs><rect width="900" height="400" fill="#fff"/><text x="30" y="34" font-size="18" font-weight="700" fill="#1d2433" text-anchor="start">Same storm, 1,000 seats, ~6,200 buyers: tickets sold</text>
+<text x="30" y="54" font-size="12" font-weight="400" fill="#5b6477" text-anchor="start">Median of 3 runs each. Two regions without coordination sell about 100 seats twice.</text>
+<text x="30" y="110" font-size="14" font-weight="700" fill="#1d2433" text-anchor="start">B1</text>
+<text x="30" y="127" font-size="12" font-weight="400" fill="#5b6477" text-anchor="start">single region</text>
+<rect x="230" y="90" width="450.0" height="44" rx="4" fill="#5A6B86"/>
+<text x="690.0" y="118" font-size="13" font-weight="700" fill="#1d2433" text-anchor="start">1,000</text>
+<text x="30" y="176" font-size="14" font-weight="700" fill="#1d2433" text-anchor="start">B2</text>
+<text x="30" y="193" font-size="12" font-weight="400" fill="#5b6477" text-anchor="start">two regions, naive</text>
+<rect x="230" y="156" width="494.55" height="44" rx="4" fill="#DD344C"/>
+<text x="734.55" y="184" font-size="13" font-weight="700" fill="#DD344C" text-anchor="start">1,099 ✗ oversold</text>
+<text x="30" y="242" font-size="14" font-weight="700" fill="#1d2433" text-anchor="start">B3</text>
+<text x="30" y="259" font-size="12" font-weight="400" fill="#5b6477" text-anchor="start">DynamoDB MRSC ¹</text>
+<rect x="230" y="222" width="450.0" height="44" rx="4" fill="#5A6B86"/>
+<text x="690.0" y="250" font-size="13" font-weight="700" fill="#1d2433" text-anchor="start">1,000</text>
+<text x="30" y="308" font-size="14" font-weight="700" fill="#1d2433" text-anchor="start">B4</text>
+<text x="30" y="325" font-size="12" font-weight="400" fill="#5b6477" text-anchor="start">Seatlock escrow, two regions</text>
+<rect x="230" y="288" width="450.0" height="44" rx="4" fill="#ED7100"/>
+<text x="690.0" y="316" font-size="13" font-weight="700" fill="#1d2433" text-anchor="start">1,000 ✓</text>
+<line x1="680.0" x2="680.0" y1="78" y2="346" stroke="#1d2433" stroke-width="2" stroke-dasharray="6 4"/>
+<text x="680.0" y="72" font-size="11" font-weight="600" fill="#1d2433" text-anchor="middle">capacity 1,000</text>
+<text x="30" y="388" font-size="11" font-weight="400" fill="#5b6477" text-anchor="start">¹ B3 is the seat claim only (no queue, payment or confirm). Mumbai + Singapore: MRSC can’t use Hyderabad.</text></svg>
