@@ -194,5 +194,94 @@ Drill 3, seconds after the kill:
 ### Honest caveats
 
 - Three drills, one of each build: enough to find and fix the two bugs, not a distribution. The B1–B4 benchmark repeats runs.
-- The kill is "cheap": Lambda concurrency 0, so the API answers 5xx quickly. A network partition (timeouts instead of errors) is the FIS drill, still to come.
+- The kill is "cheap": Lambda concurrency 0, so the API answers 5xx quickly. The witness cut-off (skew drills) and the real replication pause (FIS drill) below cover the slower failures.
 - The sale didn't sell out (2,700 of 3,000 sold in 4 min), so G1 holds trivially here. G2 is what this drill tests, across both ownership changes.
+
+## Sprint 5: clock-skew drills, 29 Nov 2026
+
+**Setup:** same 3,000-seat sale and load as the kill drills. This time Mumbai's **API stays up and keeps selling**; only its lease loop is cut off from the witness (`-Fault witness`, test-mode fault injection in `src/chaos.ts`, enabled only on a session deploy). That's the case the fence exists for: a region that can still write but has lost its lease. Clocks are shifted with the same knobs.
+
+| Drill | Clock fault                                                           | Mumbai stops selling (fence) | Hyderabad takes the slot | First Mumbai seat sold by Hyderabad | Seats sold twice | Confirmed / refunded |
+| ----- | --------------------------------------------------------------------- | ---------------------------- | ------------------------ | ----------------------------------- | ---------------- | -------------------- |
+| S1    | none                                                                  | 13 s                         | 22 s                     | **23 s**                            | **0**            | 2,801 / 19           |
+| S2    | all of Mumbai 30 s **behind** Hyderabad                               | n/a ¹                        | 22 s                     | **23 s**                            | **0**            | 2,743 / 16           |
+| S3    | Mumbai's lease host 30 s **ahead** of its API host (beyond the bound) | **41 s**                     | 20 s                     | **22 s**                            | **0**            | 2,805 / 18           |
+
+¹ Not observable from outside: Mumbai writes and checks its fence on its own shifted clock, while the watcher compares it with real time (it shows a meaningless 4 s). The takeover and sale times are measured as usual.
+
+![Drill S3 failover graph](img/s3-failover.svg)
+
+- **Offsets between regions don't matter (S2).** The fence is written and checked on one clock, and the takeover counts elapsed time on another, so a 30 s offset changes nothing measurable. That's the model's claim, measured live.
+- **What does matter is skew _inside_ a region (S3).** The fence is written by the lease Lambda's clock and checked by the API Lambda's clock. With the lease host 30 s ahead, Mumbai's fence stayed "valid" until 41 s, while Hyderabad took the slot at 20 s: a **21 s window** where both regions could sell Mumbai's seats. The bound is about 5.5 s of skew between two hosts in one region (the 7 s takeover margin minus the 1.5 s write budget). Amazon Time Sync keeps hosts within about a millisecond.
+- **Beyond the bound, the second line of defense held.** In that window Mumbai sold 15 seats after losing its slot. **11 were refunded** (replicate-before-confirm saw the block had moved: `TAKEN_OVER_BEFORE_REPLICATION`), and **4 were confirmed safely**, because Hyderabad had already seen those sales before taking the block, so it never resold them. Nothing was sold twice.
+
+### Bugs the skew drills found
+
+**3. Adoption was slow, starved the survivor's own lease, and raced the hand-back (ADR-0015).** After a takeover the survivor walked every ARMED item ever written, including sales that ended days earlier: 500+ transactions in sequence, about a minute, inside its lease loop, so it stopped renewing its **own** lease. The operator's hand-back then raced it and crashed. _Fix:_ active sales only, 16 moves in parallel (now about 2 s), and a race-tolerant block move. Hand-back items carry the slot epoch, so a slow adoption can't undo them.
+
+**4. The model found a hand-back hole (ADR-0016).** A routine model test run (fresh random seed) failed. fast-check shrank it to a zero-skew sequence: Hyderabad sells one of its **own** seats DEGRADED while Mumbai is down, hands Mumbai's slot back before that sale replicates, then crashes; Mumbai takes Hyderabad's slot and resells the seat. The hand-back gate had checked only the returned blocks. _Fix:_ it also waits until every seat SOLD in the holder's own blocks is at the peer. The model then ran **1,000,000 scenarios with 0 violations** (about 250,000 hand-backs, 1.45 million takeovers), and the exact counterexample is kept as a regression test.
+
+## Sprint 5: replication-lag drills, 29 Nov 2026
+
+**Setup:** same sale and load, no region failure. Replicate-before-confirm is told the other region's replica is `N` seconds behind (simulated in `src/chaos.ts`), so every confirm has to wait for it.
+
+| Lag  | Build                                       | Time to ticket p50 / p99 | Seats sold twice | Confirmed / refunded |
+| ---- | ------------------------------------------- | ------------------------ | ---------------- | -------------------- |
+| 5 s  | final                                       | **10.2 / 26.4 s**        | 0                | 2,906 / 0            |
+| 20 s | confirms waited 8 s inside Lambda           | 66.8 / 141.1 s           | 0                | 2,914 / 0            |
+| 20 s | **final** (2 s in Lambda, then SQS backoff) | **31.0 / 46.5 s**        | 0                | 2,917 / 0            |
+
+- **Lag costs waiting time, never correctness.** No buyer was told "confirmed" before the other region had the sale, and nothing was refunded.
+- **Bug 5: waiting inside Lambda capped throughput.** Each confirm waited up to 8 s inside a Lambda per attempt, so with 20 s of lag an order held a worker slot for about 24 s. Hyderabad's ~100 in-flight slots couldn't keep up with 7.5 orders/s (Little's law: 7.5 × 24 ≈ 180 slots needed) and a queue built up. _Fix:_ wait at most 2 s in Lambda (normal replication takes about 1 s), then retry through SQS with backoff (2, 4, 8, 16, then 30 s; 20 receives cover about 8.5 minutes of stall before the dead-letter queue). Median time to ticket at 20 s lag fell from 67 s to 31 s; the floor is about 22 s (the lag itself plus the normal flow).
+- An earlier run reported 39 s at 5 s lag. That was a bug in the drill hook (the first attempt never saw its own timestamp) and is excluded.
+
+## Sprint 5: real replication pause (AWS FIS), 29 Nov 2026
+
+**Setup:** same 3,000-seat sale and load. 45 s in, AWS Fault Injection Service runs `aws:dynamodb:global-table-pause-replication` on the Mumbai replica for 2 minutes: real DynamoDB replication into Mumbai stops; nothing is simulated. Stop condition: Mumbai's webhook dead-letter alarm (confirms giving up).
+
+| Run | Seats sold twice | Paid / sold in the table | Time to ticket p50 / p95 / p99 | Dead-lettered confirms |
+| --- | ---------------- | ------------------------ | ------------------------------ | ---------------------- |
+| f1  | **0**            | 2,846 / 2,846            | 2.6 / 169 / 182 s              | 0                      |
+
+- **A stalled replica slows confirms; it doesn't break them.** Orders whose seat was sold in Hyderabad couldn't confirm until Mumbai had the sale, so they waited in the SQS backoff (bug 5's fix) for up to 3 minutes. 943 buyers stopped polling while their order was still `CONFIRMING`; every one of those orders went on to confirm (2,846 paid, 2,846 sold, 0 refunds, 0 dead letters).
+- **Recovery takes longer than the fault.** After the 2-minute pause, Mumbai needed about 5 more minutes to catch up on the backlog.
+- **The FIS role needs the table's streams as well.** The first two attempts failed with `AccessDenied` on `GetResourcePolicy` for `table/seatlock/stream/*`, _after_ FIS had already paused replication, so each "failed" experiment still stalled Mumbai for 60–90 s. The role now covers every replica's table and streams (`infra/lib/stacks/chaos-stack.ts`).
+
+## Sprint 5: game day, 29 Nov 2026
+
+**Everything at once**, on the same sale and load: simulated 3 s replication lag in both regions, Mumbai's clock 0.5 s ahead, Mumbai's lease loop cut off from the witness at 45 s while its API keeps selling, and the real FIS replication pause into Mumbai 15 s later, so the hand-back runs during the pause.
+
+| Event (seconds after the fault)                 | s     |
+| ----------------------------------------------- | ----- |
+| Mumbai's fence lapses (its own writes stop)     | 15.8  |
+| Hyderabad takes the slot                        | 24.8  |
+| Hyderabad sells its first Mumbai seat (RTO)     | 26.1  |
+| Mumbai's lease loop restored, comes back fenced | 79.9  |
+| Route 53 marks Mumbai unhealthy                 | 167.2 |
+
+![Game day failover graph](img/gameday-failover.svg)
+
+- **0 seats sold twice and 0 seats held by both regions.** 2,156 tickets; time to ticket p50 6.4 s / p99 49.4 s (lag plus pause).
+- **36 refunds: 26 `TAKEN_OVER_BEFORE_REPLICATION`, 10 `HOLD_NOT_AVAILABLE`.** These buyers paid as the slot moved, and their seat couldn't be confirmed safely, so the money went back.
+- **The hand-back refused to return the slot during the pause, which is the intended behaviour.** It returned the blocks, then waited for Mumbai's replica to have every sale Hyderabad made. Mumbai was still missing 236 of them 5 minutes later, so the hand-back timed out with the slot still in Hyderabad. Rerun once Mumbai had caught up, it finished at once. Returning the slot earlier would have let Mumbai resell those 236 seats.
+- A first attempt lost one of its 3 spot load runners to a spot reclaim mid-run (a third of the load). Its result (2,348 buyers, 0 double sales) is consistent with this one but isn't counted. Benchmark runners are now on-demand (`-c spot=false`).
+
+## Sprint 5: benchmark B1–B4, 29 Nov 2026
+
+**The same storm against four designs, 3 runs each:** a 1,000-seat sale, buyers arriving at 0 → 250/s over 10 s and then held for 20 s (about 6,200 buyers for 1,000 seats), each buyer picking random seats. Load came from 3 on-demand k6 runners in Mumbai. Cost is measured usage (CloudWatch, over the run plus 2 minutes, with the runs 3+ minutes apart) times Mumbai list price, divided by tickets sold. Tool: `loadtest/bench.ps1`, `cost.ts`, `bench-report.ts`.
+
+| Design                                      | Tickets for 1,000 seats | Seat sold twice | Hold p50 / p99 | Time to ticket p50 / p99 | Peak holds/s | Cost / 1M bookings |
+| ------------------------------------------- | ----------------------- | --------------- | -------------- | ------------------------ | ------------ | ------------------ |
+| B1 single region (Mumbai)                   | 1,000                   | no              | 32 / 77 ms     | 2.2 / 2.6 s              | 164          | $258               |
+| B2 naive active-active (Mumbai + Hyderabad) | **1,099** (1,089–1,104) | **yes**         | 36 / 82 ms     | 2.3 / 2.9 s              | 175          | $225               |
+| B3 DynamoDB MRSC, seat claim only ¹         | 1,000                   | no              | 92 / 151 ms    | 0.3 / 1.4 s ¹            | 160          | $118 ¹             |
+| **B4 Seatlock escrow (Mumbai + Hyderabad)** | **1,000**               | **no**          | 66 / 184 ms    | 4.8 / 11.0 s             | 158          | **$324**           |
+
+Medians of 3 runs; the ranges were tight (cost within 3 %, B4 time to ticket p50 4.7–7.3 s).
+
+¹ B3 is the hard part only: a conditional seat claim and confirm on a multi-Region strongly consistent table (Mumbai + Singapore replicas, Tokyo witness; MRSC doesn't offer a Mumbai + Hyderabad set). It has no queue, orders, payment or webhooks, so its time to ticket and cost are a lower bound for that design, not a like-for-like total.
+
+- **Two active regions without coordination oversell (B2): about 100 extra tickets for 1,000 seats on every run**, with seats confirmed to two buyers. That's the problem Seatlock exists for.
+- **Seatlock (B4) sells exactly 1,000 with two active regions**, like the single region (B1), and keeps selling if either region fails (the drills above). The price is latency: holds +34 ms, and time to ticket +2.6 s at the median, from replicate-before-confirm and the cross-region checks.
+- **MRSC (B3) also never oversells**, and its claims are fast at this load. Every write, though, pays a Mumbai ↔ Singapore round trip (hold p50 92 ms vs 32 ms), and transactions and TTL aren't available on MRSC tables, which a full booking flow uses (B3 confirms with a plain conditional write). Seatlock gets the same guarantee on standard global tables, between two Indian regions.
+- **Cost: $324 per million bookings for Seatlock vs $258 for one region (+26 %).** Per ticket: 250 vs 214 write units, 150 vs 124 read units, and 88 vs 66 API requests. Most of it pays for the losing buyers: in a 6× oversubscribed storm each ticket carries about 5 buyers who queued and didn't get a seat. A gentler sale (the 15 buyers/s drills, not sold out) came to about $79 per million.

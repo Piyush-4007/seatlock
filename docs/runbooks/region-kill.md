@@ -34,6 +34,9 @@ back to the other regional name, or use `api.seatlock.link`, which drops the dea
    every ownership and seat item for them, then gives the slot back. Safe to re-run. Exit
    0 = done (or already home), 1 = someone else holds the slot, 2 = timed out waiting for
    replication (re-run it; the blocks are already returned, so nobody sells them meanwhile).
+   After replication into the home region has stalled (FIS drill, game day), the backlog
+   took about 5 minutes to drain, longer than the default `--timeout 300`. Exit 2 there is
+   expected: wait, then re-run.
 
 4. Check `https://api-mum.seatlock.link/health` answers 200 with `fence.status: ACTIVE`.
    Route 53 puts it back in `api.seatlock.link` within ~1–2 minutes.
