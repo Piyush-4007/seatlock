@@ -2,7 +2,7 @@
   "name": "seatlock",
   "private": true,
   "description": "Multi-region flash-sale ticketing on AWS that never oversells.",
-  "license": "UNLICENSED",
+  "license": "MIT",
   "packageManager": "pnpm@10.34.9",
   "pnpm": {
     "onlyBuiltDependencies": [

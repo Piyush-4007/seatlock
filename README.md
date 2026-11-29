@@ -95,6 +95,10 @@ docs/         design, ADRs, results, runbooks, Well-Architected, security
 site/         showcase site (static; deployed by the Seatlock-Site stack)
 ```
 
+## License
+
+[MIT](LICENSE)
+
 ---
 
 Built by Piyush Singh. Not affiliated with AWS.
