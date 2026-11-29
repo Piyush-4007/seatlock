@@ -35,8 +35,11 @@ const check = JSON.parse(readFileSync(path.join(dir, 'report.json'), 'utf8')) as
   window: { start: string; seconds: number };
   funnel: { confirmed: number };
 };
-const t0 = new Date(Date.parse(check.window.start) - 60_000);
-const t1 = new Date(Date.parse(check.window.start) + (check.window.seconds + 180) * 1000);
+// CloudWatch sums per minute: from the start of the run's first minute to 2 min after it
+// ends (confirms + replication finish in seconds). bench.ps1 leaves >= 3 min between runs so
+// the windows never overlap (29 Nov: 20 s gaps made each run count its neighbours too).
+const t0 = new Date(Math.floor(Date.parse(check.window.start) / 60_000) * 60_000);
+const t1 = new Date(Date.parse(check.window.start) + (check.window.seconds + 120) * 1000);
 
 const B3 = design === 'B3';
 const regions = B3 ? ['ap-south-1', 'ap-southeast-1'] : ['ap-south-1', 'ap-south-2'];
@@ -45,8 +48,9 @@ const table = B3 ? 'seatlock-b3' : 'seatlock';
 const fnRegions: [string, string[]][] = B3
   ? [['ap-south-1', ['seatlock-b3-mum', 'seatlock-b3-sin']]]
   : [
-      ['ap-south-1', ['api', 'webhook-worker', 'lease', 'sweeper'].map((f) => `seatlock-mum-${f}`)],
-      ['ap-south-2', ['api', 'webhook-worker', 'lease', 'sweeper'].map((f) => `seatlock-hyd-${f}`)],
+      // Per-booking functions only; the lease loop and sweeper are fixed costs (see above).
+      ['ap-south-1', ['api', 'webhook-worker'].map((f) => `seatlock-mum-${f}`)],
+      ['ap-south-2', ['api', 'webhook-worker'].map((f) => `seatlock-hyd-${f}`)],
     ];
 const apis: [string, string][] = B3
   ? [

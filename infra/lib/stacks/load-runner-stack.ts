@@ -11,6 +11,8 @@ export interface LoadRunnerStackProps extends StackProps {
   runners: number;
   /** Start placing runners at this AZ index (dodge a zone that is out of capacity). */
   azOffset?: number;
+  instanceType?: string;
+  spot?: boolean;
 }
 
 /**
@@ -71,17 +73,23 @@ export class LoadRunnerStack extends Stack {
 
     const template = new ec2.LaunchTemplate(this, 'RunnerTemplate', {
       launchTemplateName: 'seatlock-k6-runner',
-      instanceType: new ec2.InstanceType('c7g.xlarge'),
+      // -c runnerType=c6g.xlarge when c7g has no spot/on-demand capacity (seen 29 Nov in 1a+1b).
+      instanceType: new ec2.InstanceType(props.instanceType ?? 'c7g.xlarge'),
       machineImage: ec2.MachineImage.latestAmazonLinux2023({
         cpuType: ec2.AmazonLinuxCpuType.ARM_64,
       }),
       role,
       securityGroup: sg,
       userData,
-      spotOptions: {
-        requestType: ec2.SpotRequestType.ONE_TIME,
-        interruptionBehavior: ec2.SpotInstanceInterruption.TERMINATE,
-      },
+      // -c spot=false for runs that must not lose a runner midway (29 Nov: a spot runner was
+      // reclaimed in the middle of a game day).
+      spotOptions:
+        props.spot === false
+          ? undefined
+          : {
+              requestType: ec2.SpotRequestType.ONE_TIME,
+              interruptionBehavior: ec2.SpotInstanceInterruption.TERMINATE,
+            },
       instanceInitiatedShutdownBehavior: ec2.InstanceInitiatedShutdownBehavior.TERMINATE,
       requireImdsv2: true,
       // Public IP comes from the public subnet's map-on-launch; a NIC here would conflict with subnetId.

@@ -44,7 +44,8 @@ foreach ($d in $designs) {
       '--buyer-rate', '250', '--ramp', '10s', '--hold-for', '20s', '--gw', 'https://gw.seatlock.link')
     if ($d.name -eq 'B3') { $runArgs += @('--script', 'k6/b3.js', '--checker', 'check-b3.ts') }
     pnpm @runArgs 2>&1 | Select-String -NotMatch '"k6 running"|waiting for SSM'
-    Start-Sleep -Seconds 20
+    # Quiet gap so each run's cost window (cost.ts: run + 2 min, per-minute sums) is its own.
+    Start-Sleep -Seconds 180
   }
 }
 Set-Location $root

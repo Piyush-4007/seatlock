@@ -1,4 +1,11 @@
-import { CfnOutput, RemovalPolicy, Stack, Tags, type StackProps } from 'aws-cdk-lib';
+import {
+  CfnOutput,
+  RemovalPolicies,
+  RemovalPolicy,
+  Stack,
+  Tags,
+  type StackProps,
+} from 'aws-cdk-lib';
 import * as apigw from 'aws-cdk-lib/aws-apigatewayv2';
 import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
 import * as iam from 'aws-cdk-lib/aws-iam';
@@ -30,6 +37,8 @@ export class B3Stack extends Stack {
     super(scope, id, props);
     const region = Stack.of(this).region;
     Tags.of(this).add('seatlock-role', 'baseline-b3');
+    // Test-only: nothing outlives the stack (29 Nov: its retained log groups blocked a redeploy).
+    RemovalPolicies.of(this).destroy();
 
     // L1 on purpose: TableV2 (CDK 2.278) still validates MRSC against the original region
     // list and rejects Mumbai, which AWS added in Sep 2026. CloudFormation is the judge.
