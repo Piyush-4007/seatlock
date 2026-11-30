@@ -3,15 +3,16 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Seatlock: two regions, no seat sold twice</title>
+    <title>Seatlock: every seat has one owner</title>
     <meta
       name="description"
-      content="Flash-sale ticketing on AWS that sells from Mumbai and Hyderabad at once and never sells a seat twice, even when a region dies mid-sale. Measured, not assumed."
+      content="Flash-sale ticketing on AWS that sells the same seats from Mumbai and Hyderabad at once and never sells a seat twice, even if one region goes offline mid-sale. Every number measured on the live system."
     />
-    <meta property="og:title" content="Seatlock: two regions, no seat sold twice" />
+    <meta name="theme-color" content="#07090e" />
+    <meta property="og:title" content="Seatlock: every seat has one owner" />
     <meta
       property="og:description"
-      content="Multi-region flash-sale ticketing on AWS. 0 double sales across every region kill, clock-skew, replication-pause and game-day drill. Failover in 26–34 s."
+      content="Two AWS regions sell the same seats. 0 seats sold twice across every storm and drill; the survivor sells a failed region's seats within 26 to 34 seconds."
     />
     <meta property="og:image" content="https://seatlock.link/img/oversell.png" />
     <link rel="icon" href="favicon.svg" type="image/svg+xml" />
@@ -19,309 +20,928 @@
     <script src="app.js" defer></script>
   </head>
   <body>
+    <div class="aurora" aria-hidden="true">
+      <div class="blob blob-a"></div>
+      <div class="blob blob-b"></div>
+      <div class="blob blob-c"></div>
+    </div>
+    <div class="grid-bg" aria-hidden="true"></div>
+
     <header class="top">
-      <a class="mark" href="#">
-        <img src="favicon.svg" alt="" width="22" height="22" />
-        Seatlock
-      </a>
-      <nav>
-        <a href="#problem">Problem</a>
-        <a href="#how">How it works</a>
-        <a href="#replay">Failover replay</a>
-        <a href="#results">Results</a>
-        <a href="#security">Security</a>
-        <a class="gh" href="https://github.com/Piyush-4007/seatlock">GitHub</a>
+      <nav aria-label="Primary">
+        <a href="#top" class="brand"
+          ><img src="img/logo-on-dark.svg" alt="" width="26" height="26" />Seatlock</a
+        >
+        <div class="nav-links">
+          <a href="#problem">Problem</a>
+          <a href="#mechanism">Mechanism</a>
+          <a href="#replay">Replay</a>
+          <a href="#proof">Proof</a>
+          <a href="#security">Security</a>
+        </div>
+        <a class="nav-gh" href="https://github.com/Piyush-4007/seatlock">GitHub ↗</a>
       </nav>
     </header>
 
-    <main>
-      <section class="hero">
-        <p class="kicker">AWS · Mumbai + Hyderabad · DynamoDB global tables</p>
-        <h1>Two regions sell the same seats.<br />Neither ever sells one twice.</h1>
-        <p class="lede">
-          Seatlock is a flash-sale ticketing backend that takes bookings in two AWS regions at once
-          and keeps selling when one of them dies mid-sale. Every number on this page was measured
-          on the live system.
-        </p>
-        <div class="cta">
-          <a class="btn primary" href="#replay">Watch a region die</a>
-          <a class="btn" href="https://github.com/Piyush-4007/seatlock">Read the code</a>
-        </div>
-        <ul class="stats">
-          <li><b>0</b><span>seats sold twice, in every storm and drill</span></li>
-          <li><b>26–34 s</b><span>until the survivor sells the dead region’s seats</span></li>
-          <li><b>1,000 / 1,000</b><span>tickets for 1,000 seats with two regions selling</span></li>
-          <li><b>$324</b><span>per million bookings, in a 6× oversubscribed storm</span></li>
-        </ul>
-        <div class="live" id="live" aria-live="polite">
-          <span class="live-label">Live now</span>
-          <span class="region" data-region="mum">Mumbai <i class="dot"></i><em>checking…</em></span>
-          <span class="region" data-region="hyd"
-            >Hyderabad <i class="dot"></i><em>checking…</em></span
-          >
-        </div>
-      </section>
-
-      <section id="problem">
-        <h2>The problem</h2>
-        <p>
-          Sell 1,000 seats to 6,000 people arriving in the same 30 seconds, from two regions at
-          once, so buyers on either side get fast writes and the sale survives a region outage.
-          DynamoDB global tables replicate asynchronously and settle conflicts with
-          <em>last writer wins</em>: two regions can both sell the last seat before either write
-          arrives at the other.
-        </p>
-        <figure>
-          <img
-            src="img/oversell.svg"
-            alt="Tickets sold for 1,000 seats: single region 1,000; naive two regions 1,099 (oversold); MRSC 1,000; Seatlock 1,000"
-            width="900"
-            height="400"
-          />
-          <figcaption>
-            The same storm against four designs, 3 runs each. Two regions without coordination sold
-            about 100 seats twice, every run.
-          </figcaption>
-        </figure>
-      </section>
-
-      <section id="how">
-        <h2>How it works: one writer per seat</h2>
-        <div class="grid4">
-          <article>
-            <h3>Escrow</h3>
-            <p>
-              Seats are grouped in blocks. Each block has exactly one owning region per
-              <em>epoch</em>. Any region accepts any buyer; a hold on the other region’s block is
-              forwarded to its owner.
+    <main id="top">
+      <!-- Hero -->
+      <section class="wrap hero" aria-labelledby="h1">
+        <div class="hero-grid">
+          <div>
+            <div class="pill">
+              <span class="live-dot"></span>Open source · ap-south-1 + ap-south-2
+            </div>
+            <h1 id="h1">
+              Every seat has one owner. <span class="grad">Even when a region goes dark.</span>
+            </h1>
+            <p class="hero-lead">
+              Seatlock is flash-sale ticketing on AWS. It takes bookings in Mumbai and Hyderabad at
+              once and keeps selling when one of them dies mid-sale. Every number on this page was
+              measured on the live system.
             </p>
-          </article>
-          <article>
-            <h3>Leases at a witness</h3>
-            <p>
-              Each region renews a lease every 4 s at a small table in a third region (Singapore).
-              Takeover is a compare-and-set there, so a network split can never produce two owners.
-            </p>
-          </article>
-          <article>
-            <h3>Self-fencing</h3>
-            <p>
-              Before every seat write a region checks its own lease on its own clock. If it can’t
-              renew, or its own API stops answering, it stops writing before the peer is allowed to
-              take over.
-            </p>
-          </article>
-          <article>
-            <h3>Replicate before confirm</h3>
-            <p>
-              A buyer is told “confirmed” only once the other region’s replica shows the seat SOLD.
-              Anything a buyer was promised is visible to a survivor before it takes over.
-            </p>
-          </article>
-        </div>
-        <figure>
-          <img
-            src="img/architecture.svg"
-            alt="Architecture: CloudFront waiting room, Route 53 latency routing, two selling regions with API Gateway, Lambda, SQS, Step Functions and DynamoDB global table replicas, and a witness table in Singapore"
-            width="1240"
-            height="900"
-            loading="lazy"
-          />
-        </figure>
-      </section>
-
-      <section id="replay">
-        <h2>Replay: Mumbai is killed mid-sale</h2>
-        <p>
-          A recorded drill, second by second: 15 buyers per second for 4 minutes on a 3,000-seat
-          sale, both regions selling. At 45 s every Mumbai function is cut off. This replay is built
-          only from the load generators’ records and a 1 Hz watcher.
-        </p>
-        <div class="replay" id="replayBox">
-          <div class="replay-top">
-            <div class="clock"><span id="clock">0.0</span> s</div>
-            <div class="controls">
-              <button id="play" class="btn primary" type="button">Play</button>
-              <label class="speed"
-                >Speed
-                <select id="speed">
-                  <option value="4">4×</option>
-                  <option value="8" selected>8×</option>
-                  <option value="16">16×</option>
-                </select>
-              </label>
+            <div class="cta">
+              <a href="#replay" class="btn btn-primary">See the failover →</a>
+              <a href="https://github.com/Piyush-4007/seatlock" class="btn btn-ghost"
+                >Browse the source</a
+              >
             </div>
           </div>
-          <svg
-            id="chart"
-            viewBox="0 0 900 300"
-            role="img"
-            aria-label="Seats held per second by region during the drill"
-          ></svg>
+          <div class="glass hero-card">
+            <div class="card-top mono-cap">
+              <span>1,000 seats · 20 blocks of 50</span><span>Illustrative animation</span>
+            </div>
+            <div class="phase">
+              <span class="phase-dot" id="phaseDot"></span
+              ><span id="phaseLabel">Both regions selling their own blocks</span>
+            </div>
+            <canvas
+              id="heroCanvas"
+              role="img"
+              aria-label="Illustrative seat map: two regions selling, one dies, the survivor sells its seats"
+            ></canvas>
+            <div class="hero-foot">
+              <div class="legend">
+                <span><i class="sw sw-mum"></i>Mumbai</span
+                ><span><i class="sw sw-hyd"></i>Hyderabad</span
+                ><span><i class="sw sw-take"></i>Takeover</span>
+              </div>
+              <span>sold <b id="soldCount">0</b> / 1,000 · twice <b class="ok">0</b></span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="wrap stats" aria-label="Headline numbers">
+        <div class="stat-grid">
+          <div class="stat stat-ok">
+            <div class="stat-num">0</div>
+            <div class="stat-txt">seats sold twice, in every storm and every drill</div>
+          </div>
+          <div class="stat">
+            <div class="stat-num c-take">26–34 s</div>
+            <div class="stat-txt">until the surviving region sells the dead region’s seats</div>
+          </div>
+          <div class="stat">
+            <div class="stat-num">1,000 / 1,000</div>
+            <div class="stat-txt">tickets for 1,000 seats with two regions selling</div>
+          </div>
+          <div class="stat">
+            <div class="stat-num c-mum">$324</div>
+            <div class="stat-txt">per million bookings, in a 6× oversubscribed storm</div>
+          </div>
+        </div>
+        <div class="note-line">
+          <span class="dot dot-muted"></span>Replays use recorded data, so this page works with the
+          demo backend hibernated. Redeploy takes ~45 min from the runbook.
+        </div>
+      </section>
+
+      <!-- Promo video -->
+      <section id="film" class="wrap sec sec-tight" aria-labelledby="film-h">
+        <div data-reveal>
+          <div class="kicker"><span class="dot dot-mum"></span>In 24 seconds</div>
+          <h2 id="film-h" class="h2">Two phones. One last seat.</h2>
+        </div>
+        <div data-reveal class="glass film-card">
+          <video
+            id="promo"
+            src="video/seatlock-promo.mp4"
+            poster="video/seatlock-promo.jpg"
+            muted
+            playsinline
+            loop
+            preload="metadata"
+            controls
+            aria-label="Seatlock promo: the oversell problem, the fix, and a region going offline"
+          ></video>
+        </div>
+      </section>
+
+      <!-- 01 Problem -->
+      <section id="problem" class="wrap sec">
+        <div data-reveal>
+          <div class="kicker"><span class="dot dot-bad"></span>01 · The problem</div>
+          <h2 class="h2 w18">Last writer wins. The first buyer loses their seat.</h2>
+          <p class="lead">
+            Sell 1,000 seats to ~6,000 people arriving in the same 30 seconds, from two regions at
+            once. DynamoDB global tables replicate asynchronously and settle conflicts with
+            <em>last writer wins</em>: both regions can sell the last seat before either write
+            reaches the other.
+          </p>
+        </div>
+        <div data-reveal class="two-col">
+          <div class="glass card">
+            <div class="row-between">
+              <span class="mono-cap">Naive two-region · illustrative buyers</span>
+              <button type="button" class="btn-sm" id="raceBtn">Run the race</button>
+            </div>
+            <div class="race">
+              <div class="race-box race-mum">
+                <div class="race-name">Mumbai</div>
+                <div class="mono-sm muted">seat 1000</div>
+                <div class="race-val" id="raceMum">free</div>
+              </div>
+              <div class="race-mid" id="raceMid">
+                <span id="raceMid1"></span><span class="race-arrow" id="raceArrow">·</span
+                ><span id="raceMid2"></span>
+              </div>
+              <div class="race-box race-hyd">
+                <div class="race-name">Hyderabad</div>
+                <div class="mono-sm muted">seat 1000</div>
+                <div class="race-val" id="raceHyd">free</div>
+              </div>
+            </div>
+            <p class="race-note" id="raceNote">
+              Press the button: two buyers (illustrative) try for the last seat, one in each region.
+            </p>
+          </div>
+          <div class="glass card">
+            <div class="mono-cap">
+              Tickets sold for 1,000 seats · same storm, 4 designs, medians of 3 runs
+            </div>
+            <div class="bars">
+              <div class="cap-line" aria-hidden="true"></div>
+              <div class="bar-row">
+                <span>B1 single region</span>
+                <div class="bar bar-grey">1,000</div>
+              </div>
+              <div class="bar-row">
+                <span class="c-bad b">B2 naive two-region</span>
+                <div class="bar bar-bad" id="b2bar">1,099</div>
+              </div>
+              <div class="bar-row">
+                <span>B3 multi-Region strong¹</span>
+                <div class="bar bar-grey">1,000</div>
+              </div>
+              <div class="bar-row">
+                <span class="c-ok b">B4 Seatlock</span>
+                <div class="bar bar-seatlock">1,000</div>
+              </div>
+            </div>
+            <p class="fine">
+              Naive two-region oversold every run: 1,099 (1,089–1,104) tickets for 1,000 seats.
+              Dashed line: 1,000 seats. ¹ Seat claim only, a lower bound; see
+              <a href="#proof">proof</a>.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <!-- 02 Mechanism -->
+      <section id="mechanism" class="wrap sec">
+        <div data-reveal>
+          <div class="kicker"><span class="dot dot-take"></span>02 · The mechanism</div>
+          <h2 class="h2 w18">Seats held in escrow, each by a single region.</h2>
+          <p class="lead">
+            Step through it yourself. Seven moves, from a normal sale to a region dying and getting
+            its seats back.
+          </p>
+        </div>
+        <div data-reveal class="glass panel">
+          <div role="tablist" aria-label="Escrow steps" class="tabs" id="stepTabs"></div>
+          <div class="regions">
+            <div class="region region-mum" id="regMum">
+              <div class="row-between">
+                <b class="c-mum">Mumbai</b><span class="mono-xs muted">ap-south-1</span>
+              </div>
+              <div class="reg-status" id="mumStatus">selling</div>
+              <div class="mono-xs muted lease-label">lease</div>
+              <div class="lease"><div class="lease-fill lease-mum" id="mumLease"></div></div>
+            </div>
+            <div class="region region-wit" id="regWit">
+              <div class="row-between">
+                <b class="c-take">Witness</b
+                ><span class="mono-xs muted">Singapore · ap-southeast-1</span>
+              </div>
+              <div class="wit-row">
+                <span>epoch <b id="witEpoch">1</b></span
+                ><span class="soft" id="witNote">leases: MUM ✓ HYD ✓</span>
+              </div>
+              <div class="wit-copy">
+                Holds leases, never sells. Takeover is a compare-and-set here.
+              </div>
+            </div>
+            <div class="region region-hyd" id="regHyd">
+              <div class="row-between">
+                <b class="c-hyd">Hyderabad</b><span class="mono-xs muted">ap-south-2</span>
+              </div>
+              <div class="reg-status" id="hydStatus">selling</div>
+              <div class="mono-xs muted lease-label">lease</div>
+              <div class="lease"><div class="lease-fill lease-hyd lease-full"></div></div>
+            </div>
+          </div>
+          <div class="blocks" id="blocks"></div>
+          <div class="row-between fine-mono">
+            <span>blocks 01–10 start with Mumbai, 11–20 with Hyderabad (illustrative split)</span
+            ><span>50 seats per block</span>
+          </div>
+          <div class="flow" id="flow" hidden></div>
+          <div class="step-foot">
+            <div>
+              <div class="step-title" id="stepTitle"></div>
+              <p class="step-body" id="stepBody"></p>
+            </div>
+            <div class="step-btns">
+              <button type="button" class="btn-sq" id="prevStep" aria-label="Previous step">
+                ←
+              </button>
+              <button type="button" class="btn-sm btn-tall" id="autoStep">Auto-play</button>
+              <button type="button" class="btn-light" id="nextStep">Next step →</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 03 Architecture -->
+      <section id="architecture" class="wrap sec sec-arch">
+        <div data-reveal>
+          <div class="kicker"><span class="dot dot-hyd"></span>03 · Architecture</div>
+          <h2 class="h2 h2-sm w22">Tap any part to learn its job.</h2>
+        </div>
+        <div data-reveal class="arch">
+          <div class="arch-map">
+            <div class="arch-group">
+              <div class="mono-cap">Edge</div>
+              <div class="arch-edge" id="archEdge"></div>
+            </div>
+            <div class="arch-cols">
+              <div class="arch-group arch-mum">
+                <div class="mono-cap c-mum">Mumbai · sells</div>
+                <div class="arch-list" id="archMum"></div>
+              </div>
+              <div class="arch-group arch-wit">
+                <div class="mono-cap c-take">Singapore · witness</div>
+                <div class="arch-list" id="archWit"></div>
+                <div class="mono-cap arch-sub">Payments</div>
+                <div class="arch-list" id="archPay"></div>
+                <div class="arch-repl">⇄ global table replication ⇄</div>
+              </div>
+              <div class="arch-group arch-hyd">
+                <div class="mono-cap c-hyd">Hyderabad · sells</div>
+                <div class="arch-list" id="archHyd"></div>
+              </div>
+            </div>
+          </div>
+          <div class="glass arch-detail" aria-live="polite">
+            <div class="arch-tag" id="archTag"></div>
+            <div class="arch-title" id="archTitle"></div>
+            <p class="arch-body" id="archBody"></p>
+          </div>
+        </div>
+      </section>
+
+      <!-- 04 Replay -->
+      <section id="replay" class="wrap sec">
+        <div data-reveal>
+          <div class="kicker">
+            <span class="dot dot-bad pulse"></span>04 · Failover replay · recorded drill 3
+          </div>
+          <h2 class="h2 w20">Mumbai goes offline mid-sale. Hyderabad picks up its seats.</h2>
+          <p class="lead">
+            15 buyers per second for 4 minutes on a 3,000-seat sale, both regions selling. At 45 s
+            every Mumbai function is cut off. Built only from the load generators’ records and a 1
+            Hz watcher.
+          </p>
+        </div>
+        <div data-reveal class="glass panel">
+          <div class="rp-top">
+            <div class="rp-clockwrap">
+              <div class="rp-clock">
+                <span id="rpClock">0.0</span><span class="rp-unit">s</span>
+              </div>
+              <div class="mono-sm" id="rpSince">before the kill</div>
+            </div>
+            <div class="rp-ctrls">
+              <button type="button" class="btn-play" id="rpPlay">Play</button>
+              <div role="group" aria-label="Speed" class="speeds" id="rpSpeeds">
+                <button type="button" data-speed="4" aria-pressed="false">4×</button>
+                <button type="button" data-speed="8" aria-pressed="true">8×</button>
+                <button type="button" data-speed="16" aria-pressed="false">16×</button>
+              </div>
+            </div>
+          </div>
+          <div class="rp-now">
+            <span class="rp-now-dot" id="rpNowDot"></span
+            ><span id="rpNow">Loading recorded drill…</span>
+          </div>
+          <div class="rp-chartwrap">
+            <div class="rp-chart" id="rpChart"></div>
+            <div id="rpMarks"></div>
+          </div>
+          <div class="rp-axis">
+            <span>0 s</span><span>60</span><span>120</span><span>180</span><span>247 s</span>
+          </div>
           <input
-            id="scrub"
             type="range"
             min="0"
             max="247"
             step="0.1"
             value="0"
-            aria-label="Replay position"
+            id="rpScrub"
+            aria-label="Replay position in seconds"
           />
-          <div class="legend">
-            <span class="k hyd">Hyderabad’s seats, sold by Hyderabad</span>
-            <span class="k mum">Mumbai’s seats, sold by Mumbai</span>
-            <span class="k take">Mumbai’s seats, sold by Hyderabad (takeover)</span>
+          <div class="rp-legend">
+            <span><i class="ln ln-hyd"></i>Hyderabad’s seats, sold by Hyderabad</span>
+            <span><i class="ln ln-mum"></i>Mumbai’s seats, sold by Mumbai</span>
+            <span><i class="ln ln-take"></i>Mumbai’s seats, sold by Hyderabad (takeover)</span>
           </div>
           <div class="counters">
-            <div><b id="cHyd">0</b><span>seats held by Hyderabad</span></div>
-            <div><b id="cMum">0</b><span>seats held by Mumbai</span></div>
-            <div><b id="cTake">0</b><span>Mumbai’s seats held by Hyderabad</span></div>
-            <div class="zero"><b>0</b><span>seats held by both regions after the kill</span></div>
+            <div class="ctr ctr-hyd">
+              <div class="ctr-num" id="cHyd">0</div>
+              <div class="ctr-txt">seats held by Hyderabad</div>
+            </div>
+            <div class="ctr ctr-mum">
+              <div class="ctr-num" id="cMum">0</div>
+              <div class="ctr-txt">seats held by Mumbai</div>
+            </div>
+            <div class="ctr ctr-take">
+              <div class="ctr-num" id="cTake">0</div>
+              <div class="ctr-txt">Mumbai’s seats held by Hyderabad</div>
+            </div>
+            <div class="ctr ctr-ok">
+              <div class="ctr-num">0</div>
+              <div class="ctr-txt">seats held by both regions after the kill</div>
+            </div>
           </div>
-          <ol class="events" id="events"></ol>
+          <ol class="rp-events" id="rpEvents"></ol>
+          <p class="fine">
+            Times in the list are seconds after the kill. Orders: 2,700 confirmed, 15 refunded.
+            Refunds are buyers who paid while their seat’s region was going down; the money went
+            back automatically, and no one was told “confirmed” for a seat that wasn’t sold.
+          </p>
         </div>
       </section>
 
-      <section id="results">
-        <h2>Results</h2>
-        <h3>The same storm against four designs</h3>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Design</th>
-                <th>Tickets for 1,000 seats</th>
-                <th>Seat sold twice</th>
-                <th>Time to ticket p50 / p99</th>
-                <th>Cost / 1M bookings</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td>B1 single region</td>
-                <td>1,000</td>
-                <td>no</td>
-                <td>2.2 / 2.6 s</td>
-                <td>$258</td>
-              </tr>
-              <tr class="bad">
-                <td>B2 two regions, naive</td>
-                <td>1,099</td>
-                <td>yes</td>
-                <td>2.3 / 2.9 s</td>
-                <td>$225</td>
-              </tr>
-              <tr>
-                <td>B3 DynamoDB MRSC¹</td>
-                <td>1,000</td>
-                <td>no</td>
-                <td>0.3 / 1.4 s¹</td>
-                <td>$118¹</td>
-              </tr>
-              <tr class="good">
-                <td>B4 Seatlock, two regions</td>
-                <td>1,000</td>
-                <td>no</td>
-                <td>4.8 / 11.0 s</td>
-                <td>$324</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-        <p class="note">
-          ¹ Seat claim only: no queue, payment or confirm. MRSC can’t include Hyderabad, has no
-          transactions or TTL, and puts Singapore in every write’s path. The trade-off is honest:
-          two-region safety costs about 2.6 s per ticket and 26 % per booking over one region.
-        </p>
-        <h3>Every way we tried to break it</h3>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Drill</th>
-                <th>What was done</th>
-                <th>Seats sold twice</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td>Region kill ×3</td>
-                <td>All Mumbai functions cut off mid-sale, then restored and handed back</td>
-                <td>0</td>
-              </tr>
-              <tr>
-                <td>Clock skew ×3</td>
-                <td>
-                  Mumbai cut off from the witness while still selling, with clocks 30 s off (one
-                  case beyond the safety bound)
-                </td>
-                <td>0</td>
-              </tr>
-              <tr>
-                <td>Replication lag</td>
-                <td>Every confirm told the other replica is 5 s or 20 s behind</td>
-                <td>0</td>
-              </tr>
-              <tr>
-                <td>AWS FIS</td>
-                <td>Real DynamoDB replication into Mumbai paused for 2 minutes</td>
-                <td>0</td>
-              </tr>
-              <tr>
-                <td>Game day</td>
-                <td>Lag, skew, a lease cut-off and the FIS pause, all at once</td>
-                <td>0</td>
-              </tr>
-              <tr>
-                <td>Payment chaos</td>
-                <td>Every webhook duplicated with new ids, 10 % dropped, lost 504s</td>
-                <td>0 double charges</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-        <p class="note">
-          The drills found 5 real bugs. Each is fixed, written up as a decision record and pinned by
-          a regression test.
-          <a href="https://github.com/Piyush-4007/seatlock/blob/main/docs/results.md"
-            >All results</a
-          >
-        </p>
-      </section>
-
-      <section id="security">
-        <h2>Security, audited with my own scanner</h2>
-        <div class="grid2">
-          <article>
-            <h3>Built in</h3>
-            <ul>
-              <li>Separate AWS account with a region allow-list and a ban on access keys</li>
-              <li>GitHub OIDC deploys: no long-lived keys anywhere</li>
-              <li>One least-privilege role per function; cdk-nag fails the build on findings</li>
-              <li>Waiting-room tokens checked at the CloudFront edge and again in Lambda</li>
-              <li>Signed, time-boxed payment webhooks; duplicates are no-ops</li>
-            </ul>
-          </article>
-          <article>
-            <h3>Found and fixed</h3>
-            <p>
-              <a href="https://github.com/Piyush-4007/Cleave">Cleave</a>, an attack-path scanner I
-              built, found that CDK’s default bootstrap made every deploy role admin-equivalent.
-              Deploys now run as a scoped role, and every role carries a permissions boundary.
+      <!-- 05 Proof -->
+      <section id="proof" class="wrap sec">
+        <div data-reveal class="proof-top">
+          <div>
+            <div class="kicker"><span class="dot dot-ok"></span>05 · Proof</div>
+            <h2 class="h2 w16">Every way it was tried, it held.</h2>
+            <p class="lead w52">
+              A history checker ran on every load test. A randomized protocol model ran 1,000,000
+              scenarios with crashes, partitions and ±30 s skew: 0 violations across ~250,000
+              hand-backs and 1.45 million takeovers.
             </p>
-            <p class="beforeafter"><b>5</b> certain paths to admin <span>→</span> <b>0</b></p>
-          </article>
+          </div>
+          <div class="glass zero-card">
+            <div class="zero">0</div>
+            <div>
+              <div class="zero-title">seats sold twice</div>
+              <div class="zero-txt">
+                in every storm, every region kill, the clock-skew and replication-lag drills, a real
+                AWS FIS replication pause, and a game day with all faults at once.
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div data-reveal class="block">
+          <div class="sub-h">One storm, four designs</div>
+          <div class="fine nomt">
+            1,000 seats, ~6,200 buyers (0 → 250 buyers/s over 10 s, held 20 s), 3 runs each,
+            medians.
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Design</th>
+                  <th>Tickets for 1,000 seats</th>
+                  <th>Seat sold twice</th>
+                  <th>Hold p50 / p99</th>
+                  <th>Time to ticket p50 / p99</th>
+                  <th>Cost / 1M bookings</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>B1 single region (Mumbai)</td>
+                  <td class="m">1,000</td>
+                  <td>no</td>
+                  <td class="m">32 / 77 ms</td>
+                  <td class="m">2.2 / 2.6 s</td>
+                  <td class="m">$258</td>
+                </tr>
+                <tr class="tr-bad">
+                  <td class="b">B2 naive two-region</td>
+                  <td class="m b">1,099 <span class="soft n">(1,089–1,104)</span></td>
+                  <td class="b">yes</td>
+                  <td class="m">36 / 82 ms</td>
+                  <td class="m">2.3 / 2.9 s</td>
+                  <td class="m">$225</td>
+                </tr>
+                <tr>
+                  <td>B3 DynamoDB multi-Region strong consistency, seat claim only¹</td>
+                  <td class="m">1,000</td>
+                  <td>no</td>
+                  <td class="m">92 / 151 ms</td>
+                  <td class="m">0.3 / 1.4 s¹</td>
+                  <td class="m">$118¹</td>
+                </tr>
+                <tr class="tr-ok">
+                  <td class="b c-ok">B4 Seatlock (Mumbai + Hyderabad)</td>
+                  <td class="m b">1,000</td>
+                  <td class="b c-ok">no</td>
+                  <td class="m">66 / 184 ms</td>
+                  <td class="m">4.8 / 11.0 s</td>
+                  <td class="m b">$324</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="fine w90">
+            ¹ B3 is the seat claim only (no queue, payment or confirm), so it’s a lower bound, not
+            like-for-like. Strong-consistency tables can’t include Hyderabad, have no transactions
+            or TTL, and put Singapore in every write’s path. Seatlock gets the same guarantee on
+            standard global tables between two Indian regions.
+          </p>
+        </div>
+
+        <div data-reveal class="block">
+          <div class="sub-h">Faults injected, and what happened</div>
+          <div class="drills">
+            <div class="drill">
+              <div class="row-between"><b>Region kill ×3</b><span class="zchip">0 twice</span></div>
+              <div class="drill-txt">
+                Every Mumbai function cut off mid-sale, then restored and handed back. RTO 26–34 s
+                across the kill drills and game day.
+              </div>
+            </div>
+            <div class="drill">
+              <div class="row-between">
+                <b>Clock skew S1–S3</b><span class="zchip">0 twice</span>
+              </div>
+              <div class="drill-txt">
+                Mumbai cut off from the witness while still selling: takeover sale at 22–23 s. With
+                a 30 s skew inside Mumbai, it sold 15 seats after losing its slot: 11 refunded, 4
+                confirmed safely.
+              </div>
+            </div>
+            <div class="drill">
+              <div class="row-between">
+                <b>Replication lag</b><span class="zchip">0 twice</span>
+              </div>
+              <div class="drill-txt">
+                Every confirm told the other replica is 5 s / 20 s behind: time to ticket p50 10.2 s
+                / 31.0 s, 0 refunds.
+              </div>
+            </div>
+            <div class="drill">
+              <div class="row-between">
+                <b>Real AWS FIS pause</b><span class="zchip">0 twice</span>
+              </div>
+              <div class="drill-txt">
+                Replication into Mumbai paused for 2 minutes. 2,846 paid = 2,846 sold, 0 refunds, 0
+                dead letters.
+              </div>
+            </div>
+            <div class="drill">
+              <div class="row-between"><b>Game day</b><span class="zchip">0 twice</span></div>
+              <div class="drill-txt">
+                All faults at once. Fence lapsed 15.8 s, slot taken 24.8 s, RTO 26.1 s; 2,156
+                tickets, 0 seats held by both regions, 36 refunds.
+              </div>
+            </div>
+            <div class="drill">
+              <div class="row-between"><b>Payment chaos</b><span class="zchip">0 double</span></div>
+              <div class="drill-txt">
+                1,000 orders, every webhook duplicated with new ids, 10 % dropped, 10 % declined, 10
+                % lost 504s → max 1 capture per order.
+              </div>
+            </div>
+            <div class="drill">
+              <div class="row-between">
+                <b>Protocol model</b><span class="zchip">0 violations</span>
+              </div>
+              <div class="drill-txt">
+                1,000,000 randomized scenarios: ~250,000 hand-backs, 1.45 million takeovers. It
+                found 2 design bugs before any code shipped.
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div data-reveal class="block">
+          <div class="sub-h">Region-kill drills: Mumbai killed mid-sale</div>
+          <div class="fine nomt">
+            3,000-seat sale, 15 buyers/s. Each drill’s fix is the reason the next one was faster.
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Drill</th>
+                  <th>Build</th>
+                  <th>Hyderabad takes the slot</th>
+                  <th>RTO</th>
+                  <th>Seats sold twice</th>
+                  <th>Confirmed / refunded</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td class="m">1</td>
+                  <td>Sprint 4</td>
+                  <td class="sub">(invalid: found bug 1)</td>
+                  <td>—</td>
+                  <td class="m c-ok">0</td>
+                  <td class="m">2,859 / 6</td>
+                </tr>
+                <tr>
+                  <td class="m">2</td>
+                  <td>+ continuous watch</td>
+                  <td class="m">68 s</td>
+                  <td class="m">71 s</td>
+                  <td class="m c-ok">0</td>
+                  <td class="m">2,432 / 12</td>
+                </tr>
+                <tr class="tr-take">
+                  <td class="m b">3</td>
+                  <td class="b">+ serving-health gate</td>
+                  <td class="m b c-take">31 s</td>
+                  <td class="m b c-take">34 s</td>
+                  <td class="m b c-ok">0</td>
+                  <td class="m">2,700 / 15</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div data-reveal class="block">
+          <div class="sub-h">Guarantees, each measured</div>
+          <div class="guarantees">
+            <div class="g">
+              <span class="g-id">G1</span>
+              <div>
+                <div class="g-name">No oversell, including during failover</div>
+                <div class="g-res">
+                  Exactly 1,000 for 1,000 seats in every Seatlock benchmark run
+                </div>
+              </div>
+            </div>
+            <div class="g">
+              <span class="g-id">G2</span>
+              <div>
+                <div class="g-name">No seat sold twice</div>
+                <div class="g-res">
+                  0 in every storm, region kill (×3), drill, FIS pause and game day
+                </div>
+              </div>
+            </div>
+            <div class="g">
+              <span class="g-id">G3</span>
+              <div>
+                <div class="g-name">No double charge under retries</div>
+                <div class="g-res">Max 1 capture per order in the payment chaos run</div>
+              </div>
+            </div>
+            <div class="g">
+              <span class="g-id">G4</span>
+              <div>
+                <div class="g-name">Every captured payment ends in a ticket or refund</div>
+                <div class="g-res">0 orphans (902 captured = 902 tickets)</div>
+              </div>
+            </div>
+            <div class="g">
+              <span class="g-id">G5</span>
+              <div>
+                <div class="g-name">Unpaid holds return within T + ε</div>
+                <div class="g-res">Released 37.8 s after expiry (budget 70 s; one sample)</div>
+              </div>
+            </div>
+            <div class="g">
+              <span class="g-id">G6</span>
+              <div>
+                <div class="g-name">Fair admission</div>
+                <div class="g-res">Spearman(join time, queue position) = 0.982, 6,587 buyers</div>
+              </div>
+            </div>
+            <div class="g">
+              <span class="g-id">G7</span>
+              <div>
+                <div class="g-name">Survivor sells again after a region loss</div>
+                <div class="g-res">RTO 26–34 s</div>
+              </div>
+            </div>
+            <div class="g">
+              <span class="g-id">G8</span>
+              <div>
+                <div class="g-name">Cost published</div>
+                <div class="g-res">$324 per 1M bookings in a 6× storm; idle ≈ $0 compute</div>
+              </div>
+            </div>
+            <div class="g">
+              <span class="g-id">G9</span>
+              <div>
+                <div class="g-name">No stranded seats when demand is in one region</div>
+                <div class="g-res">90/10 and 100/0 demand splits sold exactly 1,000</div>
+              </div>
+            </div>
+          </div>
         </div>
       </section>
-    </main>
 
-    <footer>
-      <p>
-        Built by Piyush Singh. Not affiliated with AWS.
-        <a href="https://github.com/Piyush-4007/seatlock">Source</a> ·
-        <a href="https://github.com/Piyush-4007/seatlock/blob/main/docs/design.md">Design</a> ·
-        <a href="https://github.com/Piyush-4007/seatlock/tree/main/docs/adr">Decisions</a>
-      </p>
-    </footer>
+      <!-- 06 Bugs -->
+      <section id="bugs" class="wrap sec">
+        <div data-reveal>
+          <div class="kicker"><span class="dot dot-mum"></span>06 · What broke</div>
+          <h2 class="h2 w18">5 real bugs. The drills found them.</h2>
+          <p class="lead">
+            Each one is fixed, written up as a decision record and pinned by a regression test.
+          </p>
+        </div>
+        <div data-reveal class="bugs" id="bugList">
+          <div class="bug open">
+            <button type="button" class="bug-head" aria-expanded="true">
+              <span class="bug-n">1</span
+              ><span class="bug-t"
+                >A new sale took over a healthy region (stale “unchanged since…” observation).</span
+              ><span class="bug-i">−</span>
+            </button>
+            <div class="bug-body">
+              <div class="fix">
+                <div class="mono-cap c-ok">Fix</div>
+                <div>Continuous watch + one-minute start grace.</div>
+              </div>
+              <div class="eff">
+                <div class="mono-cap">Effect</div>
+                <div class="m">Decision record + regression test</div>
+              </div>
+            </div>
+          </div>
+          <div class="bug">
+            <button type="button" class="bug-head" aria-expanded="false">
+              <span class="bug-n">2</span
+              ><span class="bug-t"
+                >The lease proved the lease loop was alive, not that the region could sell.</span
+              ><span class="bug-i">+</span>
+            </button>
+            <div class="bug-body" hidden>
+              <div class="fix">
+                <div class="mono-cap c-ok">Fix</div>
+                <div>The loop probes its own /health and stops after 2 failures.</div>
+              </div>
+              <div class="eff">
+                <div class="mono-cap">Effect</div>
+                <div class="m">RTO 71 s → 34 s</div>
+              </div>
+            </div>
+          </div>
+          <div class="bug">
+            <button type="button" class="bug-head" aria-expanded="false">
+              <span class="bug-n">3</span
+              ><span class="bug-t"
+                >Adoption after takeover was slow, starved the survivor’s own lease and raced the
+                hand-back.</span
+              ><span class="bug-i">+</span>
+            </button>
+            <div class="bug-body" hidden>
+              <div class="fix">
+                <div class="mono-cap c-ok">Fix</div>
+                <div>Active sales only, 16 moves in parallel.</div>
+              </div>
+              <div class="eff">
+                <div class="mono-cap">Effect</div>
+                <div class="m">~1 min → ~2 s</div>
+              </div>
+            </div>
+          </div>
+          <div class="bug">
+            <button type="button" class="bug-head" aria-expanded="false">
+              <span class="bug-n">4</span
+              ><span class="bug-t"
+                >The model checker found a hand-back hole: a degraded sale not yet replicated.</span
+              ><span class="bug-i">+</span>
+            </button>
+            <div class="bug-body" hidden>
+              <div class="fix">
+                <div class="mono-cap c-ok">Fix</div>
+                <div>Hand-back waits for every SOLD seat in the holder’s own blocks too.</div>
+              </div>
+              <div class="eff">
+                <div class="mono-cap">Effect</div>
+                <div class="m">Decision record + regression test</div>
+              </div>
+            </div>
+          </div>
+          <div class="bug">
+            <button type="button" class="bug-head" aria-expanded="false">
+              <span class="bug-n">5</span
+              ><span class="bug-t">Waiting inside Lambda capped confirm throughput under lag.</span
+              ><span class="bug-i">+</span>
+            </button>
+            <div class="bug-body" hidden>
+              <div class="fix">
+                <div class="mono-cap c-ok">Fix</div>
+                <div>Wait ≤ 2 s in Lambda, then retry via SQS backoff.</div>
+              </div>
+              <div class="eff">
+                <div class="mono-cap">Effect</div>
+                <div class="m">p50 at 20 s lag: 67 s → 31 s</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 07 Cost -->
+      <section id="cost" class="wrap sec">
+        <div data-reveal>
+          <div class="kicker"><span class="dot dot-soft"></span>07 · The honest cost</div>
+          <h2 class="h2 w18">Two-region safety isn’t free.</h2>
+        </div>
+        <div data-reveal class="cost-grid">
+          <div class="glass cost">
+            <div class="cost-num">+2.6 s</div>
+            <div class="cost-txt">
+              per ticket (median) vs one region. Time to ticket p50: 4.8 s vs 2.2 s.
+            </div>
+          </div>
+          <div class="glass cost">
+            <div class="cost-num">+26 %</div>
+            <div class="cost-txt">
+              per booking vs one region: $324 vs $258 per million bookings in a 6× storm.
+            </div>
+          </div>
+          <div class="glass cost cost-units">
+            <div class="mono-cap">Per ticket · Seatlock vs single region</div>
+            <div class="unit">
+              <div class="unit-row">
+                <span class="soft">write units</span><span>250 vs 214</span>
+              </div>
+              <div class="unit-bars">
+                <div class="ub ub-full"></div>
+                <div class="ub ub-one" data-w="85.6"></div>
+              </div>
+            </div>
+            <div class="unit">
+              <div class="unit-row">
+                <span class="soft">read units</span><span>150 vs 124</span>
+              </div>
+              <div class="unit-bars">
+                <div class="ub ub-full"></div>
+                <div class="ub ub-one" data-w="82.7"></div>
+              </div>
+            </div>
+            <div class="unit">
+              <div class="unit-row">
+                <span class="soft">API requests</span><span>88 vs 66</span>
+              </div>
+              <div class="unit-bars">
+                <div class="ub ub-full"></div>
+                <div class="ub ub-one" data-w="75"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <p data-reveal class="lead small">
+          Most of the cost pays for the losing buyers: each ticket carries ~5 buyers who queued and
+          didn’t get a seat. A gentler, not-sold-out sale came to ~$79 per million bookings. Idle ≈
+          $0 compute (no servers).
+        </p>
+      </section>
+
+      <!-- 08 Security -->
+      <section id="security" class="wrap sec">
+        <div data-reveal>
+          <div class="kicker"><span class="dot dot-hydt"></span>08 · Security</div>
+          <h2 class="h2 w18">Five ways to admin. Then none.</h2>
+        </div>
+        <div data-reveal class="two-col sec-cards">
+          <div class="glass card">
+            <div class="mono-cap">Built in</div>
+            <ul class="arrows">
+              <li>
+                <span>→</span>Separate AWS account under an organization; a service control policy
+                allows only the project’s regions and bans access keys entirely.
+              </li>
+              <li>
+                <span>→</span>GitHub Actions deploys over OIDC, pinned to the repo’s immutable id:
+                no long-lived keys exist.
+              </li>
+              <li>
+                <span>→</span>One least-privilege role per function; a cdk-nag gate fails the build
+                on findings.
+              </li>
+              <li>
+                <span>→</span>Waiting-room tokens checked at the CloudFront edge and again in
+                Lambda.
+              </li>
+              <li><span>→</span>Signed, time-boxed webhooks; duplicates are no-ops.</li>
+            </ul>
+          </div>
+          <div class="glass card cleave">
+            <div class="mono-cap c-take">
+              Found and fixed · <a href="https://github.com/Piyush-4007/Cleave">Cleave</a>
+            </div>
+            <div class="five-zero">
+              <div class="fz fz-bad">5</div>
+              <div class="fz-line"></div>
+              <div class="fz fz-ok">0</div>
+            </div>
+            <div class="fz-label">certain paths to admin</div>
+            <p class="cleave-txt">
+              Cleave, Piyush’s own AWS attack-path scanner, found that CDK’s default setup made
+              every deploy role admin-equivalent. Fixed with a scoped CloudFormation execution
+              policy and a permissions boundary on all 29 roles. Also added: a multi-region
+              CloudTrail trail and EBS encryption by default. Dogfooding found 4 gaps in Cleave
+              itself.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <!-- 09 Build -->
+      <section id="build" class="wrap sec">
+        <div data-reveal class="two-col build">
+          <div>
+            <div class="kicker"><span class="dot dot-mum"></span>09 · Run it yourself</div>
+            <h2 class="h2 h2-build">Everything is code.</h2>
+            <p class="lead w52 l17">
+              AWS CDK in TypeScript, deployed by GitHub Actions over OIDC. Runbooks cover
+              deploy-from-scratch (~45 min), teardown, region drill and load test. 16 architecture
+              decision records, 5 of them written after a live storm or drill broke something.
+            </p>
+            <div class="stack">
+              <span>TypeScript</span><span>AWS CDK</span><span>Lambda (ARM64)</span
+              ><span>API Gateway HTTP API</span><span>DynamoDB global tables</span><span>SQS</span
+              ><span>Step Functions</span><span>EventBridge Scheduler</span
+              ><span>CloudFront + Functions + KeyValueStore</span><span>Route 53</span
+              ><span>Secrets Manager</span><span>AWS FIS</span><span>CloudWatch / X-Ray</span
+              ><span>k6</span><span>GitHub Actions (OIDC)</span><span>cdk-nag</span>
+            </div>
+          </div>
+          <div class="links">
+            <a href="https://github.com/Piyush-4007/seatlock"
+              ><span class="lk">Code<span class="c-mum">↗</span></span
+              ><span class="lk-d">The whole system, MIT licensed</span></a
+            >
+            <a href="https://github.com/Piyush-4007/seatlock/blob/main/docs/design.md"
+              ><span class="lk">Design doc<span class="c-mum">↗</span></span
+              ><span class="lk-d">The escrow protocol in full</span></a
+            >
+            <a href="https://github.com/Piyush-4007/seatlock/blob/main/docs/results.md"
+              ><span class="lk">All results<span class="c-mum">↗</span></span
+              ><span class="lk-d">Every run, drill and number</span></a
+            >
+            <a href="https://github.com/Piyush-4007/seatlock/tree/main/docs/adr"
+              ><span class="lk">Decision records<span class="c-mum">↗</span></span
+              ><span class="lk-d">16 ADRs</span></a
+            >
+            <a href="https://github.com/Piyush-4007/seatlock/tree/main/docs/runbooks"
+              ><span class="lk">Runbooks<span class="c-mum">↗</span></span
+              ><span class="lk-d">Deploy from scratch in ~45 min</span></a
+            >
+            <a href="https://github.com/Piyush-4007/seatlock/blob/main/docs/security.md"
+              ><span class="lk">Security<span class="c-mum">↗</span></span
+              ><span class="lk-d">Controls and the Cleave audit</span></a
+            >
+            <a href="https://github.com/Piyush-4007/seatlock/blob/main/docs/well-architected.md"
+              ><span class="lk">Well-Architected<span class="c-mum">↗</span></span
+              ><span class="lk-d">The review, pillar by pillar</span></a
+            >
+            <a href="https://github.com/Piyush-4007/Cleave"
+              ><span class="lk">Cleave<span class="c-mum">↗</span></span
+              ><span class="lk-d">The attack-path scanner used to audit it</span></a
+            >
+          </div>
+        </div>
+      </section>
+
+      <footer class="wrap foot">
+        <div class="foot-word" aria-hidden="true">Seatlock</div>
+        <div class="foot-row">
+          <span>Built by Piyush Singh. Not affiliated with AWS. Open source, MIT licensed.</span>
+          <div class="foot-links">
+            <a href="https://github.com/Piyush-4007/seatlock">Source</a>
+            <a href="https://github.com/Piyush-4007/seatlock/blob/main/docs/design.md">Design</a>
+            <a href="https://github.com/Piyush-4007/seatlock/blob/main/docs/results.md">Results</a>
+            <a href="https://github.com/Piyush-4007/seatlock/tree/main/docs/adr">Decisions</a>
+          </div>
+        </div>
+      </footer>
+    </main>
   </body>
 </html>

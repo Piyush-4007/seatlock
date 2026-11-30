@@ -33,6 +33,7 @@ export default tseslint.config(
           'setTimeout',
           'clearTimeout',
           'setInterval',
+          'clearInterval',
           'AbortController',
           'requestAnimationFrame',
           'IntersectionObserver',
