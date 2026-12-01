@@ -4,7 +4,9 @@
 
 Two AWS regions in India (Mumbai `ap-south-1`, Hyderabad `ap-south-2`) both take bookings for the same seats, on DynamoDB global tables, where concurrent writes normally resolve as _last writer wins_. Seatlock's **seat-escrow protocol** gives every block of seats exactly one writing region at a time (leases at a witness in a third region, fencing, epochs, replicate-before-confirm), so overselling is impossible by construction while both regions stay fast and either can take over from the other.
 
-**Live site: [seatlock.link](https://seatlock.link)**, with a second-by-second replay of a region being killed mid-sale and the live status of both regions.
+**Live site: [seatlock.link](https://seatlock.link)**, with a second-by-second replay of a region being killed mid-sale.
+
+> The demo backend is hibernated to keep costs at zero; the site replays recorded data. Everything redeploys from code in about 45 minutes: [deploy-from-scratch.md](docs/runbooks/deploy-from-scratch.md).
 
 ![Tickets sold per design for 1,000 seats](docs/img/oversell.svg)
 

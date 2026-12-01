@@ -63,9 +63,12 @@ jobs:
           role-to-assume: arn:aws:iam::228873781549:role/SeatlockGitHubDeploy
           aws-region: ap-south-1
           role-session-name: seatlock-gha-${{ github.run_id }}
-      - name: cdk deploy data, mock gateway, regional stacks
+      - name: cdk deploy showcase site and audit trail
         working-directory: infra
         env:
           SEATLOCK_VERSION: ${{ github.sha }}
-        # Seatlock-Bootstrap is deployed by hand only; CI never touches its own role.
-        run: pnpm exec cdk deploy Seatlock-Audit Seatlock-Witness Seatlock-Data Seatlock-MockGateway 'Seatlock-Regional-*' Seatlock-EdgeCert Seatlock-Edge Seatlock-Site --require-approval never --ci
+        # The demo backend is hibernated (Dec 2026): CI deploys only the site and the audit trail.
+        # To bring the backend back, follow docs/runbooks/deploy-from-scratch.md and restore the
+        # full list: Seatlock-Witness Seatlock-Data Seatlock-MockGateway 'Seatlock-Regional-*'
+        # Seatlock-EdgeCert Seatlock-Edge. Seatlock-Bootstrap is deployed by hand only.
+        run: pnpm exec cdk deploy Seatlock-Audit Seatlock-Site --exclusively --require-approval never --ci
